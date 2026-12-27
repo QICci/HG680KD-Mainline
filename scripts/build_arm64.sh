@@ -31,6 +31,7 @@ kernel_config_seed=
 case "$variant" in
     tbx2-512m) base_variant=all-2g; board_override=hi3798mv320-tbx2-2-arm64-512m ;;
     tbx2-2g) base_variant=all-2g; board_override=hi3798mv320-tbx2-2-arm64-2g ;;
+    tbx2-2g-hdmi) base_variant=all-2g-hdmi; board_override=hi3798mv320-tbx2-2-arm64-2g ;;
     7.3.5-vpu-probe) base_variant=all-2g-hdmi-bt-dvfs; vpu_probe=y ;;
     7.3.5-vdec) base_variant=all-2g-hdmi-bt-dvfs; vdec=y ;;
     7.3.5-vdp|7.3.6-vdp) base_variant=all-2g-hdmi-bt-dvfs; vdec=y; vdp=y ;;
@@ -258,7 +259,7 @@ fi
 if [[ $hdmi ]]; then
     printf 'CONFIG_CHMOD=y\n' >>"$busybox_config"
 fi
-if [[ $variant == tbx2-2g ]]; then
+if [[ $variant == tbx2-2g || $variant == tbx2-2g-hdmi ]]; then
     printf 'CONFIG_LOSETUP=y\nCONFIG_SWITCH_ROOT=y\nCONFIG_MKDIR=y\nCONFIG_MKNOD=y\nCONFIG_TEST=y\n' >>"$busybox_config"
 fi
 if [[ $vdec && ${VDEC_TEST:-0} == 1 ]]; then
@@ -353,7 +354,7 @@ if [[ $base_variant != core ]]; then
     printf 'file /bin/lima-test %s/lima-test 0755 0 0\n' "$out" >>"$list"
     printf 'file /bin/memtest-2g %s/memtest-2g 0755 0 0\n' "$out" >>"$list"
 fi
-if [[ $variant == tbx2-2g ]]; then
+if [[ $variant == tbx2-2g || $variant == tbx2-2g-hdmi ]]; then
     applets+=(losetup switch_root mkdir mknod)
 fi
 if [[ $hdmi ]]; then
@@ -433,6 +434,9 @@ if [[ $base_variant != core ]]; then
         fi
         if [[ $linux_ver == 7.3.* && -z $usb_root ]]; then
             cat "$inputs/arm64-7.3.5-f2fs-zram.config" >>"$config"
+        fi
+        if [[ $variant == tbx2-2g-hdmi ]]; then
+            cat "$inputs/arm64-tbx2-2g.config" >>"$config"
         fi
     else
         {

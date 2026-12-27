@@ -11,6 +11,7 @@ on:
         options:
           - tbx2-512m
           - tbx2-2g
+          - tbx2-2g-hdmi
           - core
 
 permissions:
@@ -65,6 +66,8 @@ jobs:
             dtb=hi3798mv320-fiberhome-hg680kd-arm64.dtb
           elif [ "$variant" = tbx2-2g ]; then
             dtb=hi3798mv320-tbx2-2-arm64-2g.dtb
+          elif [ "$variant" = tbx2-2g-hdmi ]; then
+            dtb=hi3798mv320-tbx2-2-arm64-2g-hdmi.dtb
           else
             dtb=hi3798mv320-tbx2-2-arm64-512m.dtb
           fi
