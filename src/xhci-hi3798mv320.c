@@ -29,6 +29,15 @@
 #define USB3_MUX_MASK		GENMASK(9, 8)
 #define DWC3_GUSB3PIPECTL0	0xc2c0
 #define DWC3_SUSPEND_USB3_PHY	BIT(17)
+#define USB2_OTG_CRG		0x0b8
+#define USB2_OTG_PHY_CRG	0x0bc
+#define USB2_OTG_CLOCKS		(BIT(16) | BIT(8) | BIT(5) | BIT(4))
+#define DWC3_GTXTHRCFG		0xc108
+#define DWC3_GRXTHRCFG		0xc10c
+#define DWC3_GCTL		0xc110
+#define DWC3_PRTCAPDIR_MASK	GENMASK(13, 12)
+#define DWC3_PRTCAPDIR_HOST	BIT(12)
+#define DWC3_PIPE_SOFT_RESET	BIT(31)
 
 struct hg680kd_xhci {
 	struct regmap *crg;
@@ -82,6 +91,64 @@ static int hg680kd_usb2_phy_start(struct regmap *crg, void __iomem *phy,
 	return ret;
 }
 
+static int hg680kd_otg_host_start(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct regmap *crg;
+	struct resource *resource;
+	void __iomem *phy, *regs;
+	int ret;
+
+	crg = syscon_regmap_lookup_by_phandle(dev->of_node, "hisilicon,crg");
+	if (IS_ERR(crg))
+		return dev_err_probe(dev, PTR_ERR(crg), "failed to map CRG\n");
+
+	phy = devm_platform_ioremap_resource_byname(pdev, "phy0");
+	if (IS_ERR(phy))
+		return PTR_ERR(phy);
+
+	/* Same OTG host sequence that the board EDK2 USB host driver uses. */
+	ret = hg680kd_usb2_phy_start(crg, phy, USB2_OTG_PHY_CRG, 0, true);
+	if (ret)
+		return ret;
+
+	ret = regmap_update_bits(crg, USB2_OTG_CRG,
+				 USB2_OTG_CLOCKS | USB3_HOST_RESET,
+				 USB2_OTG_CLOCKS | USB3_HOST_RESET);
+	if (ret)
+		return ret;
+	usleep_range(20, 40);
+	ret = regmap_clear_bits(crg, USB2_OTG_CRG, USB3_HOST_RESET);
+	if (ret)
+		return ret;
+	usleep_range(20, 40);
+
+	resource = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	if (!resource ||
+	    resource_size(resource) < DWC3_GUSB3PIPECTL0 + sizeof(u32))
+		return -EINVAL;
+	regs = devm_ioremap(dev, resource->start,
+			    DWC3_GUSB3PIPECTL0 + sizeof(u32));
+	if (!regs)
+		return -ENOMEM;
+
+	writel(readl(regs + DWC3_GUSB3PIPECTL0) | DWC3_PIPE_SOFT_RESET,
+	       regs + DWC3_GUSB3PIPECTL0);
+	usleep_range(180, 220);
+	writel((readl(regs + DWC3_GCTL) & ~DWC3_PRTCAPDIR_MASK) |
+	       DWC3_PRTCAPDIR_HOST, regs + DWC3_GCTL);
+	usleep_range(180, 220);
+	writel(readl(regs + DWC3_GUSB3PIPECTL0) &
+	       ~(DWC3_PIPE_SOFT_RESET | DWC3_SUSPEND_USB3_PHY),
+	       regs + DWC3_GUSB3PIPECTL0);
+	usleep_range(180, 220);
+	writel(0x31100000, regs + DWC3_GTXTHRCFG);
+	writel(0x31100000, regs + DWC3_GRXTHRCFG);
+	usleep_range(180, 220);
+
+	return 0;
+}
+
 static int hg680kd_xhci_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -94,6 +161,13 @@ static int hg680kd_xhci_probe(struct platform_device *pdev)
 	host = devm_kzalloc(dev, sizeof(*host), GFP_KERNEL);
 	if (!host)
 		return -ENOMEM;
+
+	if (of_device_is_compatible(dev->of_node, "hisilicon,hi3798mv320-xhci-otg")) {
+		ret = hg680kd_otg_host_start(pdev);
+		if (ret)
+			return ret;
+		return xhci_plat_probe(pdev, dev, NULL);
+	}
 
 	host->crg = syscon_regmap_lookup_by_phandle(dev->of_node, "hisilicon,crg");
 	if (IS_ERR(host->crg))
@@ -167,6 +241,7 @@ static int hg680kd_xhci_probe(struct platform_device *pdev)
 
 static const struct of_device_id hg680kd_xhci_of_match[] = {
 	{ .compatible = "hisilicon,hi3798mv320-xhci" },
+	{ .compatible = "hisilicon,hi3798mv320-xhci-otg" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, hg680kd_xhci_of_match);
