@@ -28,6 +28,8 @@ vdp=
 aiao=
 board_override=
 kernel_config_seed=
+btprobe=
+recovery=
 case "$variant" in
     tbx2-512m) base_variant=all-2g; board_override=hi3798mv320-tbx2-2-arm64-512m ;;
     tbx2-2g) base_variant=all-2g; board_override=hi3798mv320-tbx2-2-arm64-2g ;;
@@ -63,8 +65,6 @@ variant_key=
 hdmi=
 wifi_probe=
 bt=
-btprobe=
-recovery=
 emmc_hs400=
 dvfs=
 usb_root=
