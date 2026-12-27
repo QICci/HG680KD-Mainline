@@ -452,7 +452,11 @@ static int hi3798mv320_sdhci_probe(struct platform_device *pdev)
 	if (emmc) {
 		host->mmc_host_ops.hs400_enhanced_strobe =
 			hi3798mv320_sdhci_hs400_enhanced_strobe;
-		host->mmc->caps2 |= MMC_CAP2_FORCE_READ_ONLY | MMC_CAP2_BOOTPART_NOACC;
+		if (of_property_read_bool(dev->of_node, "hisilicon,emmc-writable"))
+			dev_info(dev, "eMMC write access enabled by board DTS\n");
+		else
+			host->mmc->caps2 |= MMC_CAP2_FORCE_READ_ONLY;
+		host->mmc->caps2 |= MMC_CAP2_BOOTPART_NOACC;
 	}
 	return sdhci_add_host(host);
 }
@@ -474,5 +478,5 @@ static struct platform_driver hi3798mv320_sdhci_driver = {
 };
 module_platform_driver(hi3798mv320_sdhci_driver);
 
-MODULE_DESCRIPTION("Hi3798MV320 read-only eMMC bring-up");
+MODULE_DESCRIPTION("Hi3798MV320 SDHCI eMMC/SDIO driver");
 MODULE_LICENSE("GPL");

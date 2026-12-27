@@ -30,6 +30,7 @@ board_override=
 kernel_config_seed=
 case "$variant" in
     tbx2-512m) base_variant=all-2g; board_override=hi3798mv320-tbx2-2-arm64-512m ;;
+    tbx2-2g) base_variant=all-2g; board_override=hi3798mv320-tbx2-2-arm64-2g ;;
     7.3.5-vpu-probe) base_variant=all-2g-hdmi-bt-dvfs; vpu_probe=y ;;
     7.3.5-vdec) base_variant=all-2g-hdmi-bt-dvfs; vdec=y ;;
     7.3.5-vdp|7.3.6-vdp) base_variant=all-2g-hdmi-bt-dvfs; vdec=y; vdp=y ;;

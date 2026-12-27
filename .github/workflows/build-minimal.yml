@@ -10,6 +10,7 @@ on:
         type: choice
         options:
           - tbx2-512m
+          - tbx2-2g
           - core
 
 permissions:
@@ -62,6 +63,8 @@ jobs:
           variant="$TARGET_VARIANT"
           if [ "$variant" = core ]; then
             dtb=hi3798mv320-fiberhome-hg680kd-arm64.dtb
+          elif [ "$variant" = tbx2-2g ]; then
+            dtb=hi3798mv320-tbx2-2-arm64-2g.dtb
           else
             dtb=hi3798mv320-tbx2-2-arm64-512m.dtb
           fi
