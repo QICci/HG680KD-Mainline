@@ -48,7 +48,7 @@ jobs:
           exit 101
           EOF
           sudo chmod +x rootfs/usr/sbin/policy-rc.d
-          sudo chroot rootfs /bin/bash -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update; apt-get install -y --no-install-recommends systemd-sysv openssh-server iproute2 iputils-ping ca-certificates sudo'
+          sudo chroot rootfs /bin/bash -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update; apt-get install -y --no-install-recommends systemd-sysv udev openssh-server iproute2 iputils-ping ca-certificates sudo'
           sudo rm -f rootfs/usr/sbin/policy-rc.d
 
       - name: Configure host, SSH, root login and network
