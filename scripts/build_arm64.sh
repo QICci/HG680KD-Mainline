@@ -32,6 +32,7 @@ case "$variant" in
     tbx2-512m) base_variant=all-2g; board_override=hi3798mv320-tbx2-2-arm64-512m ;;
     tbx2-2g) base_variant=all-2g; board_override=hi3798mv320-tbx2-2-arm64-2g ;;
     tbx2-2g-hdmi) base_variant=all-2g-hdmi; board_override=hi3798mv320-tbx2-2-arm64-2g ;;
+    tbx2-2g-hdmi-btprobe) base_variant=all-2g-hdmi; board_override=hi3798mv320-tbx2-2-arm64-2g; btprobe=y ;;
     7.3.5-vpu-probe) base_variant=all-2g-hdmi-bt-dvfs; vpu_probe=y ;;
     7.3.5-vdec) base_variant=all-2g-hdmi-bt-dvfs; vdec=y ;;
     7.3.5-vdp|7.3.6-vdp) base_variant=all-2g-hdmi-bt-dvfs; vdec=y; vdp=y ;;
@@ -61,6 +62,7 @@ variant_key=
 hdmi=
 wifi_probe=
 bt=
+btprobe=
 emmc_hs400=
 dvfs=
 usb_root=
@@ -172,6 +174,11 @@ if [[ $bt ]]; then
     board+=-bt
     install -m644 "$inputs/$board.dts" "$linux/arch/arm64/boot/dts/hisilicon/$board.dts"
 fi
+if [[ $btprobe ]]; then
+    apply_board_patch "$inputs/0006-Bluetooth-Realtek-RTL8761BTV-serdev.patch"
+    board+=-btprobe
+    install -m644 "$inputs/$board.dts" "$linux/arch/arm64/boot/dts/hisilicon/$board.dts"
+fi
 if [[ $emmc_hs400 ]]; then
     board+=-emmc-hs400
     install -m644 "$inputs/$board.dts" "$linux/arch/arm64/boot/dts/hisilicon/$board.dts"
@@ -259,7 +266,7 @@ fi
 if [[ $hdmi ]]; then
     printf 'CONFIG_CHMOD=y\n' >>"$busybox_config"
 fi
-if [[ $variant == tbx2-2g || $variant == tbx2-2g-hdmi ]]; then
+if [[ $variant == tbx2-2g* ]]; then
     printf 'CONFIG_LOSETUP=y\nCONFIG_SWITCH_ROOT=y\nCONFIG_MKDIR=y\nCONFIG_MKNOD=y\nCONFIG_TEST=y\n' >>"$busybox_config"
 fi
 if [[ $vdec && ${VDEC_TEST:-0} == 1 ]]; then
@@ -360,7 +367,7 @@ if [[ $base_variant != core ]]; then
         printf 'file /bin/memtest-2g %s/memtest-2g 0755 0 0\n' "$out" >>"$list"
     fi
 fi
-if [[ $variant == tbx2-2g || $variant == tbx2-2g-hdmi ]]; then
+if [[ $variant == tbx2-2g* ]]; then
     applets+=(losetup switch_root mkdir mknod)
 fi
 if [[ $hdmi ]]; then
@@ -441,8 +448,11 @@ if [[ $base_variant != core ]]; then
         if [[ $linux_ver == 7.3.* && -z $usb_root ]]; then
             cat "$inputs/arm64-7.3.5-f2fs-zram.config" >>"$config"
         fi
-        if [[ $variant == tbx2-2g-hdmi ]]; then
+        if [[ $variant == tbx2-2g* ]]; then
             cat "$inputs/arm64-tbx2-2g.config" >>"$config"
+            if [[ $btprobe ]]; then
+                cat "$inputs/arm64-tbx2-2g-btprobe.config" >>"$config"
+            fi
         fi
     else
         {

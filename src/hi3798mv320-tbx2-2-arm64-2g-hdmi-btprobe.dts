@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+
+#include "hi3798mv320-tbx2-2-arm64-2g-hdmi.dts"
+#include <dt-bindings/gpio/gpio.h>
+
+/ {
+	aliases {
+		serial1 = &uart2;
+	};
+};
+
+&{/soc} {
+	gpio4: gpio@f8b24000 {
+		compatible = "arm,pl061", "arm,primecell";
+		reg = <0x0 0xf8b24000 0x0 0x1000>;
+		interrupts = <GIC_SPI 112 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&uart_clock>;
+		clock-names = "apb_pclk";
+		gpio-controller;
+		#gpio-cells = <2>;
+	};
+
+	/*
+	 * Probe-only Realtek H5 Bluetooth serdev.  The pin/power assumption
+	 * comes from the HG680KD reference; actual TBX2-2 GPIO is unverified.
+	 */
+	uart2: serial@f8b02000 {
+		compatible = "arm,pl011", "arm,primecell";
+		arm,primecell-periphid = <0x00241011>;
+		reg = <0x0 0xf8b02000 0x0 0x1000>;
+		interrupts = <GIC_SPI 51 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&uart_clock>, <&uart_clock>;
+		clock-names = "uartclk", "apb_pclk";
+		uart-has-rtscts;
+
+		bluetooth {
+			compatible = "realtek,rtl8761btv-bt";
+			enable-gpios = <&gpio4 2 GPIO_ACTIVE_HIGH>;
+		};
+	};
+};
