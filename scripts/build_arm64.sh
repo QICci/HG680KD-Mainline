@@ -26,8 +26,10 @@ vpu_probe=
 vdec=
 vdp=
 aiao=
+board_override=
 kernel_config_seed=
 case "$variant" in
+    tbx2-512m) base_variant=all-2g; board_override=hi3798mv320-tbx2-2-arm64-512m ;;
     7.3.5-vpu-probe) base_variant=all-2g-hdmi-bt-dvfs; vpu_probe=y ;;
     7.3.5-vdec) base_variant=all-2g-hdmi-bt-dvfs; vdec=y ;;
     7.3.5-vdp|7.3.6-vdp) base_variant=all-2g-hdmi-bt-dvfs; vdec=y; vdp=y ;;
@@ -66,6 +68,7 @@ case "$base_variant" in
         variant_key="ARCH_HISI USB_XHCI_HI3798MV320 MMC_SDHCI_HI3798MV320 HIX5HD2_GMAC DRM_LIMA COMMON_CLK_HI3798MV320_RESET"
         bbout="$root/out/busybox-arm64-all-2g"
         board=hi3798mv320-fiberhome-hg680kd-arm64-all-2g
+        if [[ -n $board_override ]]; then board=$board_override; fi
         if [[ $base_variant == all-2g-hdmi* || $base_variant == armbian-usb ]]; then
             hdmi=y
             bbout="$root/out/busybox-arm64-all-2g-hdmi"
