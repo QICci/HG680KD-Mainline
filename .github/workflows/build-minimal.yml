@@ -71,6 +71,8 @@ jobs:
             dtb=hi3798mv320-tbx2-2-arm64-2g-hdmi.dtb
           elif [ "$variant" = tbx2-2g-hdmi-btprobe ]; then
             dtb=hi3798mv320-tbx2-2-arm64-2g-hdmi-btprobe.dtb
+          elif [ "$variant" = tbx2-2g-hdmi-btprobe ]; then
+            dtb=hi3798mv320-tbx2-2-arm64-2g-hdmi-btprobe.dtb
           else
             dtb=hi3798mv320-tbx2-2-arm64-512m.dtb
           fi
