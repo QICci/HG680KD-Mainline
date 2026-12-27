@@ -259,7 +259,7 @@ if [[ $hdmi ]]; then
     printf 'CONFIG_CHMOD=y\n' >>"$busybox_config"
 fi
 if [[ $variant == tbx2-2g ]]; then
-    printf 'CONFIG_LOSETUP=y\nCONFIG_SWITCH_ROOT=y\n' >>"$busybox_config"
+    printf 'CONFIG_LOSETUP=y\nCONFIG_SWITCH_ROOT=y\nCONFIG_MKDIR=y\nCONFIG_MKNOD=y\nCONFIG_TEST=y\n' >>"$busybox_config"
 fi
 if [[ $vdec && ${VDEC_TEST:-0} == 1 ]]; then
     printf 'CONFIG_BASE64=y\n' >>"$busybox_config"
