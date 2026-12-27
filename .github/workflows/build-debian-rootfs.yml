@@ -1,0 +1,106 @@
+name: build-debian-rootfs
+
+on:
+  workflow_dispatch:
+    inputs:
+      ssh_pubkey:
+        description: 'SSH public key installed for root'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      SSH_PUBKEY: ${{ inputs.ssh_pubkey }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install debootstrap and QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y debootstrap qemu-user-static binfmt-support e2fsprogs
+
+      - name: Bootstrap Debian bookworm arm64
+        run: |
+          set -euo pipefail
+          sudo mkdir -p rootfs
+          sudo debootstrap --arch=arm64 --foreign --variant=minbase bookworm rootfs http://deb.debian.org/debian
+          sudo cp /usr/bin/qemu-aarch64-static rootfs/usr/bin/
+          sudo cp /etc/resolv.conf rootfs/etc/resolv.conf
+          sudo chroot rootfs /debootstrap/debootstrap --second-stage
+          sudo cp /etc/resolv.conf rootfs/etc/resolv.conf
+
+      - name: Install SSH and network tools
+        run: |
+          set -euo pipefail
+          cat <<'EOF' | sudo tee rootfs/etc/apt/sources.list >/dev/null
+          deb http://deb.debian.org/debian bookworm main
+          deb http://deb.debian.org/debian bookworm-updates main
+          deb http://security.debian.org/debian-security bookworm-security main
+          EOF
+          sudo tee rootfs/usr/sbin/policy-rc.d >/dev/null <<'EOF'
+          #!/bin/sh
+          exit 101
+          EOF
+          sudo chmod +x rootfs/usr/sbin/policy-rc.d
+          sudo chroot rootfs /bin/bash -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update; apt-get install -y --no-install-recommends systemd-sysv openssh-server iproute2 iputils-ping ca-certificates sudo'
+          sudo rm -f rootfs/usr/sbin/policy-rc.d
+
+      - name: Configure host, SSH, root login and network
+        run: |
+          set -euo pipefail
+          sudo chroot rootfs /bin/bash -c 'echo root:tbx2 | chpasswd'
+          echo tbx2-debian | sudo tee rootfs/etc/hostname >/dev/null
+          printf '127.0.0.1 localhost\n127.0.1.1 tbx2-debian\n192.168.1.222 tbx2-debian\n' | sudo tee rootfs/etc/hosts >/dev/null
+          printf '/dev/mmcblk0p1 / ext4 defaults,noatime 0 1\n' | sudo tee rootfs/etc/fstab >/dev/null
+          sudo rm -f rootfs/etc/resolv.conf
+          printf 'nameserver 192.168.1.1\nnameserver 8.8.8.8\n' | sudo tee rootfs/etc/resolv.conf >/dev/null
+          sudo mkdir -p rootfs/etc/ssh/sshd_config.d rootfs/root/.ssh rootfs/etc/systemd/network
+          printf 'PermitRootLogin yes\nPasswordAuthentication yes\nPubkeyAuthentication yes\n' | sudo tee rootfs/etc/ssh/sshd_config.d/10-tbx2.conf >/dev/null
+          cat <<'EOF' | sudo tee rootfs/etc/systemd/network/10-eth0.network >/dev/null
+          [Match]
+          Name=eth0
+
+          [Network]
+          Address=192.168.1.222/24
+          Gateway=192.168.1.1
+          DNS=192.168.1.1
+          EOF
+          if [ -n "$SSH_PUBKEY" ]; then
+            printf '%s\n' "$SSH_PUBKEY" | sudo tee rootfs/root/.ssh/authorized_keys >/dev/null
+            sudo chmod 700 rootfs/root/.ssh
+            sudo chmod 600 rootfs/root/.ssh/authorized_keys
+          fi
+          sudo chroot rootfs /bin/bash -c 'systemctl enable ssh.service systemd-networkd.service systemd-networkd.socket'
+          sudo chroot rootfs /bin/bash -c 'apt-get clean; rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb /tmp/*'
+          sudo rm -f rootfs/etc/machine-id
+
+      - name: Create ext4 root filesystem image
+        run: |
+          set -euo pipefail
+          size_mb=$(sudo du -sm rootfs | awk '{print $1}')
+          img_mb=$((size_mb + 192))
+          img_mb=$(( (img_mb + 63) / 64 * 64 ))
+          echo "rootfs=${size_mb}MiB image=${img_mb}MiB" | tee rootfs-info.txt
+          truncate -s "${img_mb}M" debian-tbx2-rootfs.img
+          sudo mkfs.ext4 -F -L tbx2root -m 1 -d rootfs debian-tbx2-rootfs.img
+          sudo chown "$USER" debian-tbx2-rootfs.img
+          sha256sum debian-tbx2-rootfs.img > SHA256SUMS
+          ls -lh debian-tbx2-rootfs.img
+          cat SHA256SUMS
+
+      - name: Upload Debian rootfs artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: debian-tbx2-rootfs
+          path: |
+            debian-tbx2-rootfs.img
+            SHA256SUMS
+            rootfs-info.txt
+          if-no-files-found: error
+          retention-days: 7
