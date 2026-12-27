@@ -1,0 +1,61 @@
+#!/bin/sh
+
+# TBX2-2 standalone network recovery.
+# Runs entirely from initramfs; does not mount the Debian root filesystem.
+
+mount -t proc proc /proc 2>/dev/null
+mount -t sysfs sysfs /sys 2>/dev/null
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+mkdir -p /dev/pts /dev/shm /tmp /run
+mount -t devpts devpts /dev/pts 2>/dev/null
+mount -t tmpfs tmpfs /tmp 2>/dev/null
+mount -t tmpfs tmpfs /run 2>/dev/null
+mknod /dev/mem c 1 1 2>/dev/null
+mknod /dev/ptmx c 5 2 2>/dev/null
+sleep 1
+
+echo "=================================================="
+echo "  TBX2-2 MAINLINE RECOVERY (initramfs, network)"
+echo "=================================================="
+
+# u-boot boot_select() keys off "boot-recovery" at the start of misc.
+# Clear the first misc sector immediately so the next reboot returns to Debian.
+# misc starts at LBA 352256 (0x56000).
+dd if=/dev/zero of=/dev/mmcblk0 bs=512 seek=352256 count=1 conv=fsync 2>/dev/null
+echo "misc boot-recovery marker cleared."
+
+# Same write sequence as U-Boot's saved fephy_init environment:
+# mw.l f8a220cc 0;mw.l f8a220d0 100010;mw.l f8a22388 1;
+# mw.l f8a223bc 10;mw.l f984300c 1f
+devmem 0xf8a220cc 32 0
+devmem 0xf8a220d0 32 0x100010
+devmem 0xf8a22388 32 0x1
+devmem 0xf8a223bc 32 0x10
+devmem 0xf984300c 32 0x1f
+sleep 1
+
+# Static address on the same /24 as the maintenance PC (192.168.1.2).
+ifconfig eth0 192.168.1.222 netmask 255.255.255.0 up
+sleep 3
+
+echo "USB root hubs:"
+ls /sys/bus/usb/devices 2>/dev/null
+echo "Network:"
+ifconfig eth0
+echo "---"
+echo "RECOVERY READY: telnet 192.168.1.222 (root shell, no password)"
+echo "  Use BusyBox tftp/wget for file transfer; reboot -f to return to Debian."
+echo "  eMMC: kernel slot LBA 9437184 len 27648; rootfs LBA 7909376 len 917504;"
+echo "        recovery partition LBA 4096 len 40960; misc LBA 352256 len 40960."
+echo "  Do NOT write LBA 0 (stock bootloader)."
+echo "---"
+
+# Let the user log in even without a TTY. telnetd runs in standalone mode.
+telnetd -l /bin/sh -p 23
+
+# Also give a shell on the serial console (ttyAMA0).
+setsid cttyhack sh < /dev/ttyAMA0 > /dev/ttyAMA0 2>&1 &
+
+while :; do
+    sleep 3600
+done

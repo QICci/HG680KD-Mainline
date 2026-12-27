@@ -33,6 +33,7 @@ case "$variant" in
     tbx2-2g) base_variant=all-2g; board_override=hi3798mv320-tbx2-2-arm64-2g ;;
     tbx2-2g-hdmi) base_variant=all-2g-hdmi; board_override=hi3798mv320-tbx2-2-arm64-2g ;;
     tbx2-2g-hdmi-btprobe) base_variant=all-2g-hdmi; board_override=hi3798mv320-tbx2-2-arm64-2g; btprobe=y ;;
+    tbx2-2g-hdmi-recovery) base_variant=all-2g-hdmi; board_override=hi3798mv320-tbx2-2-arm64-2g; recovery=y ;;
     7.3.5-vpu-probe) base_variant=all-2g-hdmi-bt-dvfs; vpu_probe=y ;;
     7.3.5-vdec) base_variant=all-2g-hdmi-bt-dvfs; vdec=y ;;
     7.3.5-vdp|7.3.6-vdp) base_variant=all-2g-hdmi-bt-dvfs; vdec=y; vdp=y ;;
@@ -63,6 +64,7 @@ hdmi=
 wifi_probe=
 bt=
 btprobe=
+recovery=
 emmc_hs400=
 dvfs=
 usb_root=
@@ -269,6 +271,9 @@ fi
 if [[ $variant == tbx2-2g* ]]; then
     printf 'CONFIG_LOSETUP=y\nCONFIG_SWITCH_ROOT=y\nCONFIG_MKDIR=y\nCONFIG_MKNOD=y\nCONFIG_TEST=y\n' >>"$busybox_config"
 fi
+if [[ $recovery ]]; then
+    printf 'CONFIG_DEVMEM=y\nCONFIG_TELNETD=y\nCONFIG_FEATURE_TELNETD_STANDALONE=y\nCONFIG_TFTP=y\nCONFIG_FEATURE_TFTP_GET=y\nCONFIG_FEATURE_TFTP_PUT=y\nCONFIG_SYNC=y\n' >>"$busybox_config"
+fi
 if [[ $vdec && ${VDEC_TEST:-0} == 1 ]]; then
     printf 'CONFIG_BASE64=y\n' >>"$busybox_config"
 fi
@@ -333,6 +338,10 @@ os_release="$out/os-release-arm64"
 sed "s/6\\.18\\.64/$linux_ver/g" "$inputs/os-release-arm64" >"$os_release"
 cc -O2 -o "$out/gen_init_cpio" "$linux/usr/gen_init_cpio.c"
 list="$out/initramfs.list"
+init_src="$inputs/init-arm64"
+if [[ $recovery ]]; then
+    init_src="$inputs/init-recovery"
+fi
 cat >"$list" <<EOF
 dir /bin 0755 0 0
 dir /dev 0755 0 0
@@ -342,7 +351,7 @@ dir /proc 0755 0 0
 dir /sys 0755 0 0
 dir /tmp 01777 0 0
 nod /dev/console 0600 0 0 c 5 1
-file /init $inputs/init-arm64 0755 0 0
+file /init $init_src 0755 0 0
 file /bin/busybox $bbout/busybox 0755 0 0
 file /bin/fastfetch $out/fastfetch 0755 0 0
 file /etc/os-release $os_release 0644 0 0
@@ -375,6 +384,9 @@ if [[ $hdmi ]]; then
     "$sysroot/bin/musl-gcc" -O2 -static -Wall -Wextra \
         -o "$out/fb-test" "$inputs/fb-test.c"
     printf 'file /bin/fb-test %s/fb-test 0755 0 0\n' "$out" >>"$list"
+fi
+if [[ $recovery ]]; then
+    applets+=(telnetd devmem tftp sync)
 fi
 if [[ $bt ]]; then
     "$sysroot/bin/musl-gcc" -O2 -static -Wall -Wextra \
@@ -452,6 +464,9 @@ if [[ $base_variant != core ]]; then
             cat "$inputs/arm64-tbx2-2g.config" >>"$config"
             if [[ $btprobe ]]; then
                 cat "$inputs/arm64-tbx2-2g-btprobe.config" >>"$config"
+            fi
+            if [[ $recovery ]]; then
+                cat "$inputs/arm64-tbx2-2g-recovery.config" >>"$config"
             fi
         fi
     else

@@ -13,6 +13,7 @@ on:
           - tbx2-2g
           - tbx2-2g-hdmi
           - tbx2-2g-hdmi-btprobe
+          - tbx2-2g-hdmi-recovery
           - core
 
 permissions:
@@ -73,6 +74,8 @@ jobs:
             dtb=hi3798mv320-tbx2-2-arm64-2g-hdmi-btprobe.dtb
           elif [ "$variant" = tbx2-2g-hdmi-btprobe ]; then
             dtb=hi3798mv320-tbx2-2-arm64-2g-hdmi-btprobe.dtb
+          elif [ "$variant" = tbx2-2g-hdmi-recovery ]; then
+            dtb=hi3798mv320-tbx2-2-arm64-2g-hdmi.dtb
           else
             dtb=hi3798mv320-tbx2-2-arm64-512m.dtb
           fi
