@@ -343,16 +343,22 @@ file /etc/hostname $inputs/hostname 0644 0 0
 file /etc/passwd $inputs/passwd 0644 0 0
 file /etc/fastfetch/config.jsonc $inputs/fastfetch-config.jsonc 0644 0 0
 EOF
+if [[ $variant == tbx2-2g-hdmi ]]; then
+    # Keep this variant below the 0x6c00-sector kernel slot used by TBX2-2.
+    sed -i '/fastfetch/d' "$list"
+fi
 applets=(cat cttyhack cut dd dmesg echo find free grep hexdump hostname ls mount printf
          readlink reboot setsid sha256sum sh sleep stat umount uname)
 if [[ $base_variant != core ]]; then
     applets+=(ifconfig ping wget)
-    "$sysroot/bin/musl-gcc" -O2 -static -Wall -Wextra \
-        -o "$out/lima-test" "$inputs/lima-test.c"
-    "$sysroot/bin/musl-gcc" -O2 -static -Wall -Wextra \
-        -o "$out/memtest-2g" "$inputs/memtest-2g.c"
-    printf 'file /bin/lima-test %s/lima-test 0755 0 0\n' "$out" >>"$list"
-    printf 'file /bin/memtest-2g %s/memtest-2g 0755 0 0\n' "$out" >>"$list"
+    if [[ $variant != tbx2-2g-hdmi ]]; then
+        "$sysroot/bin/musl-gcc" -O2 -static -Wall -Wextra \
+            -o "$out/lima-test" "$inputs/lima-test.c"
+        "$sysroot/bin/musl-gcc" -O2 -static -Wall -Wextra \
+            -o "$out/memtest-2g" "$inputs/memtest-2g.c"
+        printf 'file /bin/lima-test %s/lima-test 0755 0 0\n' "$out" >>"$list"
+        printf 'file /bin/memtest-2g %s/memtest-2g 0755 0 0\n' "$out" >>"$list"
+    fi
 fi
 if [[ $variant == tbx2-2g || $variant == tbx2-2g-hdmi ]]; then
     applets+=(losetup switch_root mkdir mknod)
