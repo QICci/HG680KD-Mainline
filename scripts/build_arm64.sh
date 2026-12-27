@@ -258,6 +258,9 @@ fi
 if [[ $hdmi ]]; then
     printf 'CONFIG_CHMOD=y\n' >>"$busybox_config"
 fi
+if [[ $variant == tbx2-2g ]]; then
+    printf 'CONFIG_LOSETUP=y\nCONFIG_SWITCH_ROOT=y\n' >>"$busybox_config"
+fi
 if [[ $vdec && ${VDEC_TEST:-0} == 1 ]]; then
     printf 'CONFIG_BASE64=y\n' >>"$busybox_config"
 fi
@@ -350,6 +353,9 @@ if [[ $base_variant != core ]]; then
     printf 'file /bin/lima-test %s/lima-test 0755 0 0\n' "$out" >>"$list"
     printf 'file /bin/memtest-2g %s/memtest-2g 0755 0 0\n' "$out" >>"$list"
 fi
+if [[ $variant == tbx2-2g ]]; then
+    applets+=(losetup switch_root mkdir mknod)
+fi
 if [[ $hdmi ]]; then
     applets+=(chmod)
     "$sysroot/bin/musl-gcc" -O2 -static -Wall -Wextra \
@@ -433,6 +439,9 @@ if [[ $base_variant != core ]]; then
             sed '/^CONFIG_LOCALVERSION=/d' "$inputs/arm64.config"
             cat "$inputs/arm64-all-2g.config"
         } >"$config"
+        if [[ $variant == tbx2-2g ]]; then
+            cat "$inputs/arm64-tbx2-2g.config" >>"$config"
+        fi
     fi
 fi
 kernel=(make -C "$linux" O="$out" ARCH=arm64 CROSS_COMPILE="$cross")

@@ -57,7 +57,7 @@ jobs:
           sudo chroot rootfs /bin/bash -c 'echo root:tbx2 | chpasswd'
           echo tbx2-debian | sudo tee rootfs/etc/hostname >/dev/null
           printf '127.0.0.1 localhost\n127.0.1.1 tbx2-debian\n192.168.1.222 tbx2-debian\n' | sudo tee rootfs/etc/hosts >/dev/null
-          printf '/dev/mmcblk0p1 / ext4 defaults,noatime 0 1\n' | sudo tee rootfs/etc/fstab >/dev/null
+          printf '/dev/loop0 / ext4 defaults,noatime 0 0\n' | sudo tee rootfs/etc/fstab >/dev/null
           sudo rm -f rootfs/etc/resolv.conf
           printf 'nameserver 192.168.1.1\nnameserver 8.8.8.8\n' | sudo tee rootfs/etc/resolv.conf >/dev/null
           sudo mkdir -p rootfs/etc/ssh/sshd_config.d rootfs/root/.ssh rootfs/etc/systemd/network
