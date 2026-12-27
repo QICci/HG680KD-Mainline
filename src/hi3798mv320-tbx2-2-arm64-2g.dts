@@ -124,7 +124,7 @@
 		reg = <0x0 0xf9890000 0x0 0x10000>,
 		      <0x0 0xf9865000 0x0 0x1000>;
 		reg-names = "xhci", "phy0";
-		interrupts = <GIC_SPI 95 IRQ_TYPE_LEVEL_HIGH>;
+		interrupts = <GIC_SPI 63 IRQ_TYPE_LEVEL_HIGH>;
 		hisilicon,crg = <&crg>;
 		usb2-lpm-disable;
 	};
