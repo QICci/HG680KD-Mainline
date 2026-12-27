@@ -1,0 +1,70 @@
+name: build-minimal-arm64
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bc bison flex cpio patch curl tar xz-utils bzip2 gzip python3 cmake libssl-dev libelf-dev rsync kmod dwarves zstd lz4
+
+      - name: Fetch sources
+        run: |
+          set -euo pipefail
+          root="$HOME/hg680kd-mainline"
+          mkdir -p "$root/inputs" "$root/source" "$root/download" "$root/out" "$root/host-tools"
+          cp -a src/. "$root/inputs/"
+          cp -a patches/. "$root/inputs/"
+          bash scripts/fetch.sh "$root"
+          curl -fsSL --retry 3 --connect-timeout 20 "https://github.com/fastfetch-cli/fastfetch/archive/refs/tags/2.71.0.tar.gz" -o "$root/download/fastfetch-2.71.0.tar.gz"
+          tar -xzf "$root/download/fastfetch-2.71.0.tar.gz" -C "$root/source"
+          test -d "$root/source/fastfetch-2.71.0"
+          cmake --version | head -n 1
+
+      - name: Build arm64 core
+        env:
+          JOBS: 4
+        run: |
+          set -euo pipefail
+          root="$HOME/hg680kd-mainline"
+          bash scripts/build_arm64.sh "$root" "$root/inputs" core
+
+      - name: Pack legacy ARM64 uImage
+        run: |
+          set -euo pipefail
+          root="$HOME/hg680kd-mainline"
+          rel="$root/out/release-arm64-core"
+          python3 scripts/pack_arm64.py --image "$rel/Image" --dtb "$rel/hi3798mv320-fiberhome-hg680kd-arm64.dtb" --out "$rel" --name uImage
+          ls -lh "$rel/uImage" "$rel/Image" "$rel/hi3798mv320-fiberhome-hg680kd-arm64.dtb"
+          cat "$rel/BOOT-SHA256SUMS"
+
+      - name: Dump logs on failure
+        if: failure()
+        run: |
+          root="$HOME/hg680kd-mainline"
+          for f in "$root/out/busybox-arm64.log" "$root/out/fastfetch-arm64-cmake.log" "$root/out/fastfetch-arm64-build.log" "$root/out/musl-arm64.log"; do
+            if [ -f "$f" ]; then echo "===== $f ====="; tail -n 80 "$f"; fi
+          done
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: arm64-core-ram-image
+          path: |
+            /home/runner/hg680kd-mainline/out/release-arm64-core/uImage
+            /home/runner/hg680kd-mainline/out/release-arm64-core/BOOT-SHA256SUMS
+            /home/runner/hg680kd-mainline/out/release-arm64-core/SHA256SUMS
+            /home/runner/hg680kd-mainline/out/release-arm64-core/kernel.config
+            /home/runner/hg680kd-mainline/out/release-arm64-core.tar.gz
+          if-no-files-found: error
+          retention-days: 7
