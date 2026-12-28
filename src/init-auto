@@ -52,7 +52,27 @@ start_recovery() {
 # Wait for the asynchronous eMMC probe to create /dev/mmcblk0; this initramfs
 # starts much earlier than the old init-arm64, which had several seconds of
 # banner output before its first use of the eMMC.
+# Sample the physical black button before waiting for eMMC.  It is wired to
+# GPIO6_2 (PL061 bank 6, DATA at 0xf8b26000 + 0x3fc).  Released reads bit 2 = 1
+# (0x1E on TBX2-2); held reads bit 2 = 0 (0x1A).  Require 2 of 3 samples so a
+# single noisy read cannot trigger recovery.
+button_samples=0
+for n in 1 2 3; do
+    gpio6="$(devmem 0xf8b263fc 32 2>/dev/null)"
+    case "$gpio6" in
+        0x*|0X*) if [ $((gpio6 & 4)) -eq 0 ]; then button_samples=$((button_samples + 1)); fi ;;
+    esac
+    sleep 0.2
+done
+
 sleep 3
+
+# A held black button at power-on enters network recovery; release it after
+# the recovery banner appears.  The button is active-low, so do not invert it.
+if [ "$button_samples" -ge 2 ]; then
+    echo "Black recovery button held at boot (GPIO6_2 active low)"
+    start_recovery
+fi
 
 # A boot-recovery flag in the first misc sector (LBA 352256) selects network
 # recovery.  The normal U-Boot bootcmd does not inspect misc, so this check
