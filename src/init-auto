@@ -12,6 +12,7 @@ mount -t devpts devpts /dev/pts 2>/dev/null
 mount -t tmpfs tmpfs /tmp 2>/dev/null
 mount -t tmpfs tmpfs /run 2>/dev/null
 mknod /dev/mem c 1 1 2>/dev/null
+mknod /dev/null c 1 3 2>/dev/null
 mknod /dev/loop0 b 7 0 2>/dev/null
 hostname -F /etc/hostname 2>/dev/null
 
@@ -42,6 +43,10 @@ start_recovery() {
     echo "        recovery partition LBA 4096 len 40960; misc LBA 352256 len 40960."
     echo "  Do NOT write LBA 0 (stock bootloader)."
     echo "---"
+    if [ -x /bin/recovery-web ]; then
+        /bin/recovery-web >/dev/null 2>&1 &
+        echo "WEB UI: http://192.168.1.222/ (dashboard)"
+    fi
     /bin/recovery-shell -p 23 &
     setsid cttyhack sh < /dev/ttyAMA0 > /dev/ttyAMA0 2>&1 &
     while :; do

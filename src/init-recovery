@@ -12,6 +12,7 @@ mount -t tmpfs tmpfs /tmp 2>/dev/null
 mount -t tmpfs tmpfs /run 2>/dev/null
 mknod /dev/mem c 1 1 2>/dev/null
 mknod /dev/ptmx c 5 2 2>/dev/null
+mknod /dev/null c 1 3 2>/dev/null
 sleep 1
 
 echo "=================================================="
@@ -54,6 +55,11 @@ echo "---"
 # Raw TCP root shell on port 23 (no PTY required; BusyBox telnetd's legacy
 # /dev/ptyXX lookup fails on this minimal kernel).
 /bin/recovery-shell -p 23 &
+
+# Tiny HTTP dashboard on port 80.
+if [ -x /bin/recovery-web ]; then
+    /bin/recovery-web >/dev/null 2>&1 &
+fi
 
 # Also give a shell on the serial console (ttyAMA0).
 setsid cttyhack sh < /dev/ttyAMA0 > /dev/ttyAMA0 2>&1 &
