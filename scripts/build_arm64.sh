@@ -52,7 +52,7 @@ if [[ $variant == 7.3.6-vdp ]]; then
         exit 1
     fi
 fi
-if [[ $aiao ]]; then
+if [[ $aiao && -z $tbx2_media ]]; then
     kernel_config_seed="$root/out/release-arm64-7.3.6-vdp/kernel.config"
     test -s "$kernel_config_seed"
 fi
