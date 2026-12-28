@@ -28,6 +28,10 @@
 
 &vdp {
 	hisilicon,crg = <&crg>;
+	/* TBX2-2 does not route sink HPD to AON_HPD; force presence for EDID. */
+	hisilicon,no-hpd;
+	/* Register the G0 primary plane so DRM fbdev emulation provides fb0/fbcon. */
+	hisilicon,g0-primary;
 	status = "okay";
 };
 

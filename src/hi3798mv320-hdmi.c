@@ -6,6 +6,7 @@
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/mfd/syscon.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/seq_file.h>
@@ -198,6 +199,7 @@ struct mv320_hdmi {
 	int edid_generation;
 	int irq;
 	bool output_enabled;
+	bool no_hpd;
 };
 
 static void mv320_hdmi_update(void __iomem *base, u32 offset, u32 mask, u32 value)
@@ -515,6 +517,8 @@ delete_adap:
 static bool mv320_hdmi_connected(struct mv320_hdmi *hdmi)
 {
 	/* RxSense shares the event IRQ. Only HPD establishes DDC presence. */
+	if (hdmi->no_hpd)
+		return true;
 	return readl(hdmi->aon + AON_HPD_STATUS) & AON_HPD;
 }
 
@@ -621,6 +625,12 @@ struct mv320_hdmi *mv320_hdmi_init(struct platform_device *pdev, struct regmap *
 	mutex_init(&hdmi->ddc_lock);
 	spin_lock_init(&hdmi->aon_lock);
 	hdmi->output_enabled = true; /* The bootloader can be driving the PHY. */
+	/*
+	 * Some boards (e.g. TBX2-2) do not route the sink HPD signal to the
+	 * AON HPD input.  Allow the board DTB to force presence so DDC/EDID
+	 * probing can proceed; the connector is still polled by DRM.
+	 */
+	hdmi->no_hpd = of_property_read_bool(dev->of_node, "hisilicon,no-hpd");
 	hdmi->irq = platform_get_irq_byname(pdev, "hpd");
 	if (hdmi->irq < 0)
 		return ERR_PTR(hdmi->irq);
