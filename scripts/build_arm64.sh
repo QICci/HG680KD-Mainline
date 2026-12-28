@@ -379,15 +379,17 @@ file /etc/hostname $inputs/hostname 0644 0 0
 file /etc/passwd $inputs/passwd 0644 0 0
 file /etc/fastfetch/config.jsonc $inputs/fastfetch-config.jsonc 0644 0 0
 EOF
-if [[ $variant == tbx2-2g-hdmi* ]]; then
+if [[ $variant == tbx2-2g-hdmi* || $variant == tbx2-2g-media ]]; then
     # Keep this variant below the 0x6c00-sector kernel slot used by TBX2-2.
+    # The public firmware also has to fit the 20 MiB recovery partition
+    # (0x9000 sectors read by U-Boot) and needs none of the test tools.
     sed -i '/fastfetch/d' "$list"
 fi
 applets=(cat cttyhack cut dd dmesg echo find free grep hexdump hostname ls mount printf
          readlink reboot setsid sha256sum sh sleep stat umount uname)
 if [[ $base_variant != core ]]; then
     applets+=(ifconfig ping wget)
-    if [[ $variant != tbx2-2g-hdmi* ]]; then
+    if [[ $variant != tbx2-2g-hdmi* && $variant != tbx2-2g-media ]]; then
         "$sysroot/bin/musl-gcc" -O2 -static -Wall -Wextra \
             -o "$out/lima-test" "$inputs/lima-test.c"
         "$sysroot/bin/musl-gcc" -O2 -static -Wall -Wextra \
@@ -410,7 +412,13 @@ if [[ $recovery ]]; then
     "$sysroot/bin/musl-gcc" -O2 -static -Wall -Wextra \
         -o "$out/recovery-shell" "$inputs/recovery-tcp-shell.c"
     printf 'file /bin/recovery-shell %s/recovery-shell 0755 0 0\n' "$out" >>"$list"
-    "$sysroot/bin/musl-gcc" -O2 -static -Wall -Wextra \
+    web_defs=()
+    if [[ $tbx2_media ]]; then
+        # Public firmware uploads only replace the system rootfs; the kernel
+        # and recovery layer live in the protected recovery partition.
+        web_defs=(-DTBX2_ROOTFS_ONLY)
+    fi
+    "$sysroot/bin/musl-gcc" -O2 -static -Wall -Wextra "${web_defs[@]}" \
         -o "$out/recovery-web" "$inputs/recovery-web.c"
     printf 'file /bin/recovery-web %s/recovery-web 0755 0 0\n' "$out" >>"$list"
     # Static HDMI framebuffer MJPEG web server.  Only normal/auto images include

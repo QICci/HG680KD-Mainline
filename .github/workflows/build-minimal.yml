@@ -15,6 +15,7 @@ on:
           - tbx2-2g-hdmi-btprobe
           - tbx2-2g-hdmi-recovery
           - tbx2-2g-hdmi-auto
+          - tbx2-2g-media
           - core
 
 permissions:
@@ -75,6 +76,8 @@ jobs:
             dtb=hi3798mv320-tbx2-2-arm64-2g-hdmi-btprobe.dtb
           elif [ "$variant" = tbx2-2g-hdmi-recovery ] || [ "$variant" = tbx2-2g-hdmi-auto ]; then
             dtb=hi3798mv320-tbx2-2-arm64-2g-hdmi.dtb
+          elif [ "$variant" = tbx2-2g-media ]; then
+            dtb=hi3798mv320-tbx2-2-arm64-2g-media.dtb
           else
             dtb=hi3798mv320-tbx2-2-arm64-512m.dtb
           fi
@@ -82,6 +85,15 @@ jobs:
           python3 scripts/pack_arm64.py --image "$rel/Image" --dtb "$rel/$dtb" --out "$rel" --name uImage
           ls -lh "$rel/uImage" "$rel/Image" "$rel/$dtb"
           cat "$rel/BOOT-SHA256SUMS"
+          if [ "$variant" = tbx2-2g-media ]; then
+            size=$(stat -c%s "$rel/uImage")
+            limit=$((0x9000 * 512))
+            echo "public firmware uImage size: $size bytes (limit $limit bytes = 18 MiB U-Boot read window)"
+            if [ "$size" -gt "$limit" ]; then
+              echo "::error::tbx2-2g-media uImage exceeds the 18 MiB U-Boot read window / recovery partition budget" >&2
+              exit 1
+            fi
+          fi
 
       - name: Dump logs on failure
         if: failure()

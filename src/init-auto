@@ -16,15 +16,7 @@ mknod /dev/null c 1 3 2>/dev/null
 mknod /dev/loop0 b 7 0 2>/dev/null
 hostname -F /etc/hostname 2>/dev/null
 
-start_recovery() {
-    echo "=================================================="
-    echo "  TBX2-2 AUTO RECOVERY (initramfs, network)"
-    echo "=================================================="
-    # Clear the boot-recovery marker immediately so the next reboot returns to Debian.
-    # BusyBox dd does not support GNU conv=fsync; plain write + sync works.
-    dd if=/dev/zero of=/dev/mmcblk0 bs=512 seek=352256 count=1 2>/dev/null
-    sync
-    echo "misc boot-recovery marker cleared."
+configure_recovery_network() {
     # Same write sequence as U-Boot's saved fephy_init environment.
     devmem 0xf8a220cc 32 0
     devmem 0xf8a220d0 32 0x100010
@@ -37,18 +29,50 @@ start_recovery() {
     echo "Network:"
     ifconfig eth0
     echo "---"
+}
+
+# start_recovery headless : black button at power-on or misc boot-recovery flag.
+#                           Do not start the HDMI mirror; expose the rootfs-only
+#                           recovery web on :80 and the raw shell on :23.
+# start_recovery fallback : normal boot could not mount the replaceable rootfs.
+#                           Keep the HDMI mirror alive on :80 so the failure stays
+#                           visible, and expose recovery web on :8080.
+start_recovery() {
+    recovery_mode="$1"
+    if [ "$recovery_mode" != "fallback" ]; then
+        recovery_mode="headless"
+    fi
+    if [ "$recovery_mode" = "fallback" ]; then
+        echo "=================================================="
+        echo "  TBX2-2 ROOTFS FALLBACK (HDMI mirror stays on)"
+        echo "=================================================="
+    else
+        echo "=================================================="
+        echo "  TBX2-2 HEADLESS RECOVERY (no HDMI mirror)"
+        echo "=================================================="
+        # Clear the boot-recovery marker immediately so the next reboot returns
+        # to the normal boot path. BusyBox dd has no conv=fsync; write + sync.
+        dd if=/dev/zero of=/dev/mmcblk0 bs=512 seek=352256 count=1 2>/dev/null
+        sync
+        echo "misc boot-recovery marker cleared."
+    fi
+    configure_recovery_network
     echo "RECOVERY READY: TCP raw root shell 192.168.1.222:23 (no password)"
-    echo "  BusyBox tftp/wget available; reboot -f returns to Debian."
-    echo "  eMMC: kernel slot LBA 0x1C00000 len 0x9000; rootfs LBA 0x78B000 len 0xE0000*;"
-    echo "        recovery partition LBA 4096 len 40960; misc LBA 352256 len 40960."
+    echo "  eMMC: public firmware web UI only writes rootfs slot LBA 0x78B000;"
+    echo "        kernel slot, bootloader, env and recovery partition are untouched;"
+    echo "        recovery partition LBA 4096 len 40960; misc LBA 352256."
     echo "  Do NOT write LBA 0 (stock bootloader)."
     echo "---"
-    # No test/[/-x applet is linked into this minimal initramfs; launch
-    # unconditionally and let an absent binary fail harmlessly.
-    /bin/recovery-web >/dev/null 2>&1 &
-    # Recovery is headless on the device: no HDMI/screen service is started.
-    # Only the LAN-facing recovery web on :80 and raw shell on :23 are exposed.
-    echo "WEB UI: http://192.168.1.222/ (dashboard)"
+    if [ "$recovery_mode" = "fallback" ]; then
+        echo "HDMI mirror stays active on http://192.168.1.222/ (port 80)."
+        echo "RECOVERY UI: http://192.168.1.222:8080/ (rootfs upload only)"
+        # recovery-web is compiled with -DTBX2_ROOTFS_ONLY for this firmware.
+        /bin/recovery-web -p 8080 >/dev/null 2>&1 &
+    else
+        echo "HDMI mirror disabled in headless recovery mode."
+        echo "RECOVERY UI: http://192.168.1.222/ (rootfs upload only)"
+        /bin/recovery-web >/dev/null 2>&1 &
+    fi
     /bin/recovery-shell -p 23 &
     setsid cttyhack sh < /dev/ttyAMA0 > /dev/ttyAMA0 2>&1 &
     while :; do
@@ -56,9 +80,6 @@ start_recovery() {
     done
 }
 
-# Wait for the asynchronous eMMC probe to create /dev/mmcblk0; this initramfs
-# starts much earlier than the old init-arm64, which had several seconds of
-# banner output before its first use of the eMMC.
 # Sample the physical black button before waiting for eMMC.  It is wired to
 # GPIO6_2 (PL061 bank 6, DATA at 0xf8b26000 + 0x3fc).  Released reads bit 2 = 1
 # (0x1E on TBX2-2); held reads bit 2 = 0 (0x1A).  Require 2 of 3 samples so a
@@ -81,35 +102,36 @@ done
 
 sleep 3
 
-# A held black button at power-on enters network recovery; release it after
-# the recovery banner appears.  The button is active-low, so do not invert it.
+# A held black button at power-on enters headless network recovery; release it
+# after the recovery banner appears.  The button is active-low, so do not invert.
 if [ "$button_samples" = "both" ]; then
     echo "Black recovery button held at boot (GPIO6_2 active low)"
-    start_recovery
+    start_recovery headless
 fi
 
-# A boot-recovery flag in the first misc sector (LBA 352256) selects network
-# recovery.  The normal U-Boot bootcmd does not inspect misc, so this check
-# lives in the initramfs of the regular kernel stored at LBA 0x1C00000.
+# A boot-recovery flag in the first misc sector (LBA 352256) selects headless
+# network recovery.  U-Boot does not inspect misc, so this check lives in the
+# public firmware initramfs.  The marker is cleared before recovery services
+# start, so a reboot after an upload returns to the normal path.
 if dd if=/dev/mmcblk0 of=/tmp/misc.bin bs=512 skip=352256 count=1 2>/dev/null &&
    grep -q "boot-recovery" /tmp/misc.bin; then
     echo "misc boot-recovery flag detected"
-    start_recovery
+    start_recovery headless
 fi
 
-echo "HG680KD AArch64 RAM bring-up"
+echo "HG680KD AArch64 PUBLIC FIRMWARE"
 uname -a
-# Persistent HDMI framebuffer web mirror, started before switch_root.  The
-# process survives handoff to Debian and keeps port 80, serving both the boot
-# console and the final tty1 login console without a second Debian service.
+# Persistent HDMI framebuffer web mirror, started before mounting the replaceable
+# rootfs.  It survives handoff to any rootfs and keeps port 80 across
+# switch_root, so a missing or broken rootfs never takes the live picture down.
 /bin/tbx2-screen-web -p 80 -f 10 -q 60 >/dev/null 2>&1 &
 echo "HDMI WEB MIRROR: http://192.168.1.222/"
 printf 'Online CPUs: '
 cat /sys/devices/system/cpu/online
-echo "Checking Debian rootfs at eMMC userdata offset 4049600512"
+echo "Checking replaceable rootfs at eMMC offset 4049600512"
 if losetup -o 4049600512 /dev/loop0 /dev/mmcblk0; then
     if mount -t ext4 -o rw /dev/loop0 /newroot; then
-        echo "Debian rootfs mounted; switching root"
+        echo "Replaceable rootfs mounted; switching root"
         mount -t proc proc /newroot/proc
         mount -t sysfs sysfs /newroot/sys
         mount -t devtmpfs devtmpfs /newroot/dev
@@ -121,5 +143,5 @@ if losetup -o 4049600512 /dev/loop0 /dev/mmcblk0; then
 else
     echo "losetup failed; no rootfs at userdata offset"
 fi
-echo "Debian rootfs unavailable; entering network recovery"
-start_recovery
+echo "Replaceable rootfs unavailable; entering fallback recovery with HDMI mirror active"
+start_recovery fallback

@@ -1,9 +1,9 @@
 /* TBX2-2 recovery dashboard + firmware uploader: tiny static aarch64 MUSL server.
  * GET /, GET /api/status, POST /api/reboot, POST /api/upload?target=kernel|rootfs
- * Recovery layer is intended to live in its own partition; uploads only write
- * the normal kernel slot (LBA 0x1C00000) or system rootfs slot (LBA 0x78B000).
- * It NEVER writes LBA 0..4095 (bootloader + saved env at LBA 2048) or
- * LBA 4096..45055 (recovery partition): recovery stays independent of uploads.
+ * The legacy standalone recovery image accepts kernel and rootfs uploads.
+ * With -DTBX2_ROOTFS_ONLY (the public-firmware build) the server only accepts
+ * rootfs uploads.  It NEVER writes LBA 0..4095 (bootloader + saved env at LBA
+ * 2048) or LBA 4096..45055 (public/recovery firmware partition).
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -40,6 +40,25 @@
 #define ROOTFS_MAX_BYTES (9ULL * 1024ULL * 1024ULL * 1024ULL)
 #define EMMC_DEV "/dev/mmcblk0"
 
+#ifdef TBX2_ROOTFS_ONLY
+#define UPLOAD_TARGET_OPTIONS \
+    "<option value='rootfs'>可替换系统 rootfs ext4 → LBA 0x78B000（最大 9 GiB）</option>"
+#define UPLOAD_WARN \
+    "公共固件模式只允许上传可替换系统的 rootfs ext4 镜像到 LBA 0x78B000。不会写 bootloader、U-Boot env、公共固件分区或内核槽；上传前会校验 ext4 魔数。"
+#define KERNEL_NOTE \
+    "<li>公共固件模式下网页只写可替换系统 rootfs 槽；公共内核与恢复层保留在独立 recovery 分区不动。</li>"
+#else
+#define UPLOAD_TARGET_OPTIONS \
+    "<option value='kernel'>内核 uImage → LBA 0x1C00000（最大 18 MiB）</option>" \
+    "<option value='rootfs'>Debian rootfs ext4 → LBA 0x78B000（最大 9 GiB）</option>"
+#define UPLOAD_WARN \
+    "上传前请确认镜像类型：内核必须是本仓库生成的 legacy uImage（会校验 uImage 头与 CRC），rootfs 必须是 ext4 镜像（仅校验 ext4 魔数）。只写正常启动的内核槽 / rootfs 槽，不修改恢复层所在分区；中断 rootfs 上传后可直接重新上传。"
+#define KERNEL_NOTE \
+    "<li>正在运行的正常系统来自内核槽 LBA 0x1C00000；上传新内核后会先校验 CRC，再写入该槽并同步，重启后生效。</li>"
+#endif
+
+static int g_port = 80;
+
 static const char PAGE[] =
 "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
 "<meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -63,31 +82,31 @@ static const char PAGE[] =
 "<p class='sub'><span class='dot'></span>本页由设备 initramfs 中的独立恢复内核直接提供；不依赖 Debian 根文件系统。</p>"
 "<div class='grid'>"
 "<div class='card'><div class='label'>主机状态</div><div class='value good' id='mode'>恢复环境在线</div><div class='mono' id='kernel'>加载中...</div></div>"
-"<div class='card'><div class='label'>网络地址</div><div class='value mono' id='ip'>192.168.1.222</div><div class='mono' id='webport'>HTTP :80 · SHELL :23</div></div>"
+"<div class='card'><div class='label'>网络地址</div><div class='value mono' id='ip'>192.168.1.222</div><div class='mono' id='webport'>HTTP :<span id='webportnum'>80</span> · SHELL :23</div></div>"
 "<div class='card'><div class='label'>运行时间</div><div class='value' id='uptime'>--</div><div class='mono' id='host'>--</div></div>"
 "<div class='card'><div class='label'>内存可用 / 总量</div><div class='value' id='mem'>--</div><div class='mono' id='memfree'>--</div></div>"
 "<div class='card'><div class='label'>eMMC</div><div class='value' id='emmc'>--</div><div class='mono' id='emmcro'>--</div></div>"
 "<div class='card'><div class='label'>恢复入口</div><div class='value good'>黑按钮 / misc 标记</div><div class='mono'>GPIO6_2 低电平触发</div></div>"
 "</div>"
 "<div class='panel'><div class='label'>固件上传与恢复</div>"
-			"<div class='uprow'><select id='target'><option value='kernel'>内核 uImage → LBA 0x1C00000（最大 18 MiB）</option><option value='rootfs'>Debian rootfs ext4 → LBA 0x78B000（最大 9 GiB）</option></select>"
+"<div class='uprow'><select id='target'>" UPLOAD_TARGET_OPTIONS "</select>"
 "<input type='file' id='file' onchange='pick()'></div>"
 "<progress id='upbar' max='100' value='0'></progress><div class='mono' id='upinfo'>未选择文件</div>"
 "<div class='actions'><button class='primary' id='btnup' onclick='upload()'>上传并写入 eMMC</button><button onclick='reboot()'>重启验证</button></div>"
 "<div class='msg' id='upmsg'></div>"
-"<div class='warn'>上传前请确认镜像类型：内核必须是本仓库生成的 legacy uImage（会校验 uImage 头与 CRC），rootfs 必须是 ext4 镜像（仅校验 ext4 魔数）。只写正常启动的内核槽 / rootfs 槽，不修改恢复层所在分区；中断 rootfs 上传后可直接重新上传。</div></div>"
+"<div class='warn'>" UPLOAD_WARN "</div></div>"
 "<div class='panel'><div class='label'>可用操作</div><div class='actions'>"
 "<button onclick='load()'>刷新状态</button>"
 "<button onclick='openShell()'>打开命令行说明</button>"
 "<button class='primary' onclick='reboot()'>重启返回 Debian</button>"
 "</div><div class='msg' id='msg'></div>"
 "<ul><li>网页提供固件上传、状态展示和重启；完整 root shell 仍在 <code>192.168.1.222:23</code>（Telnet/原始 TCP）。</li>"
-"<li>正在运行的正常系统来自内核槽 LBA 0x1C00000；上传新内核后会先校验 CRC，再写入该槽并同步，重启后生效。</li>"
+KERNEL_NOTE
 "<li>恢复启动后会自动清除 <code>misc</code> 的 <code>boot-recovery</code> 标记；点击“重启返回 Debian”或执行 <code>reboot -f</code> 都会回到正常系统。</li>"
-"<li>原厂 bootloader 位于 LBA 0，任何恢复操作都不要覆盖它；内核槽备份在主机 <code>tbx2_inspect/recovery-auto4/kernel-slot-auto3-backup.bin</code>。</li></ul></div>"
+"<li>原厂 bootloader 位于 LBA 0，任何恢复操作都不要覆盖它；恢复网页只写允许的槽位。</li></ul></div>"
 "<footer>TBX2-2 · Hi3798MV320 · 7.3.6 主线内核 · 无显示器恢复仪表盘</footer></main><script>"
 "function secs(s){s=Math.floor(s);var m=Math.floor(s/60),h=Math.floor(m/60);m%=60;if(h)return h+' 小时 '+m+' 分钟';return m+' 分 '+(s%60)+' 秒'}"
-"function load(){fetch('/api/status',{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){"
+"function load(){document.getElementById('webportnum').textContent=location.port||'80';fetch('/api/status',{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){"
 "document.getElementById('kernel').textContent=d.kernel;document.getElementById('uptime').textContent=secs(d.uptime);document.getElementById('host').textContent='hostname: '+d.hostname;"
 "document.getElementById('mem').textContent=Math.round(d.mem_avail_kb/1024)+' MiB';document.getElementById('memfree').textContent='可用 / 全部 '+Math.round(d.mem_total_kb/1024)+' MiB';"
 "document.getElementById('emmc').textContent=(d.emmc_size_bytes/1073741824).toFixed(2)+' GiB';document.getElementById('emmcro').textContent='ro='+d.emmc_ro+' · rootfs=initramfs(recovery)';"
@@ -256,7 +275,12 @@ static void handle_upload(int c, const char *req, const char *path) {
     int target_kernel = strstr(path, "target=kernel") != NULL;
     int target_rootfs = strstr(path, "target=rootfs") != NULL;
     if (!target_kernel && !target_rootfs) {
-        send_json(c, 400, "{\"ok\":false,\"message\":\"未知固件目标，仅支持 kernel 或 rootfs\"}");
+        send_json(c, 400,
+#ifdef TBX2_ROOTFS_ONLY
+            "{\"ok\":false,\"message\":\"未知固件目标，公共固件模式仅支持 rootfs\"}");
+#else
+            "{\"ok\":false,\"message\":\"未知固件目标，仅支持 kernel 或 rootfs\"}");
+#endif
         return;
     }
     if (clen == 0) {
@@ -267,6 +291,12 @@ static void handle_upload(int c, const char *req, const char *path) {
         const char *cont = "HTTP/1.1 100 Continue\r\n\r\n";
         send_all(c, cont, strlen(cont));
     }
+#ifdef TBX2_ROOTFS_ONLY
+    if (target_kernel) {
+        send_json(c, 400, "{\"ok\":false,\"message\":\"公共固件模式只允许写 rootfs 槽，已拒绝 kernel 目标\"}");
+        return;
+    }
+#else
     if (target_kernel) {
         if (clen > KERNEL_MAX_BYTES) {
 			send_json(c, 400, "{\"ok\":false,\"message\":\"内核镜像超过槽位大小 18,874,368 字节，未写入\"}");
@@ -283,6 +313,7 @@ static void handle_upload(int c, const char *req, const char *path) {
         send_json(c, 200, json);
         return;
     }
+#endif
     if (clen > ROOTFS_MAX_BYTES) {
         send_json(c, 400, "{\"ok\":false,\"message\":\"rootfs 超过允许的最大 9 GiB，未写入\"}");
         return;
@@ -357,8 +388,15 @@ static void handle_client(int c) {
         int j = snprintf(json, sizeof(json),
             "{\"mode\":\"recovery\",\"hostname\":\"%s\",\"kernel\":\"%s\",\"ip\":\"192.168.1.222\","
             "\"uptime\":%ld,\"mem_total_kb\":%ld,\"mem_avail_kb\":%ld,"
-            "\"emmc_size_bytes\":%lld,\"emmc_ro\":%ld,\"shell_port\":23}",
-            host, kern, uptime_seconds(), mt, ma, (long long)sectors * 512LL, ro);
+            "\"emmc_size_bytes\":%lld,\"emmc_ro\":%ld,\"shell_port\":23,"
+            "\"rootfs_only\":%d,\"web_port\":%d}",
+            host, kern, uptime_seconds(), mt, ma, (long long)sectors * 512LL, ro,
+#ifdef TBX2_ROOTFS_ONLY
+            1,
+#else
+            0,
+#endif
+            g_port);
         send_resp(c, 200, "application/json", json, (size_t)j);
         return;
     }
@@ -382,7 +420,21 @@ static void handle_client(int c) {
     send_resp(c, 404, "text/plain; charset=utf-8", nf, strlen(nf));
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    int port = 80;
+    for (int i = 1; i < argc; i++) {
+        if ((!strcmp(argv[i], "-p") || !strcmp(argv[i], "--port")) && i + 1 < argc) {
+            port = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
+            puts("usage: recovery-web [-p PORT]");
+            return 0;
+        }
+    }
+    if (port < 1 || port > 65535) {
+        fprintf(stderr, "invalid port\n");
+        return 2;
+    }
+    g_port = port;
     signal(SIGPIPE, SIG_IGN);
     signal(SIGCHLD, SIG_IGN);
     int s = socket(AF_INET, SOCK_STREAM, 0);
@@ -393,7 +445,7 @@ int main(void) {
     memset(&a, 0, sizeof(a));
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_ANY);
-    a.sin_port = htons(80);
+    a.sin_port = htons((uint16_t)port);
     if (bind(s, (struct sockaddr *)&a, sizeof(a)) < 0) { perror("bind"); return 1; }
     if (listen(s, 16) < 0) { perror("listen"); return 1; }
     for (;;) {
