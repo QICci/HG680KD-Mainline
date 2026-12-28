@@ -428,7 +428,7 @@ if [[ $recovery ]]; then
     # headless independent recovery image.
 fi
 if [[ $auto_recovery ]]; then
-    "$sysroot/bin/musl-gcc" -O2 -static -Wall -Wextra -I "$inputs" \
+    "$sysroot/bin/musl-gcc" -O2 -static -Wall -Wextra -pthread -I "$inputs" \
         -o "$out/tbx2-screen-web" "$inputs/tbx2-screen-web.c"
     printf 'file /bin/tbx2-screen-web %s/tbx2-screen-web 0755 0 0\n' "$out" >>"$list"
 fi
