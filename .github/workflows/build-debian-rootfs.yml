@@ -85,6 +85,7 @@ jobs:
           set -euo pipefail
           sudo cp -a src/rootfs-overlay/. rootfs/
           sudo chmod 0755 rootfs/usr/local/bin/tbx2-busybox \
+            rootfs/usr/local/bin/tbx2-hwtest \
             rootfs/usr/local/sbin/usb-automount.sh \
             rootfs/usr/local/sbin/tbx2-gpio-watch \
             rootfs/usr/local/sbin/enter-recovery \

@@ -1,0 +1,55 @@
+#!/bin/sh
+# TBX2-2 hardware smoke test helper (read-only except optional USB file test).
+# Run as root. Prints a report; does not modify eMMC/misc/recovery.
+echo "===== TBX2-2 hardware report $(date) ====="
+echo "--- system ---"
+uname -a
+uptime
+echo "--- network ---"
+ip -br addr 2>/dev/null || ifconfig -a
+ping -c 2 -W 2 192.168.1.1 2>&1 | tail -n 3
+echo "--- storage / USB ---"
+lsblk 2>/dev/null
+lsusb 2>/dev/null || true
+if mount | grep -q ' /mnt/usb '; then
+  echo "USB mounted: $(mount | grep ' /mnt/usb ')"
+  if [ -w /mnt/usb ]; then
+    dd if=/dev/zero of=/mnt/usb/.tbx2_selftest bs=1M count=1 2>&1 | tail -n 1
+    sha256sum /mnt/usb/.tbx2_selftest
+    rm -f /mnt/usb/.tbx2_selftest
+  fi
+else
+  echo "USB not mounted at /mnt/usb"
+fi
+echo "--- DRM / HDMI ---"
+ls -l /dev/dri /dev/fb0 2>&1
+for c in /sys/class/drm/card*-*/status; do
+  [ -e "$c" ] || continue
+  d=${c%/status}
+  echo "$d: $(cat $c)"; [ -e "$d/modes" ] && { echo "  modes:"; sed 's/^/    /' "$d/modes"; }
+  [ -e "$d/edid" ] && { echo "  edid bytes: $(wc -c < $d/edid)"; }
+done
+[ -e /sys/class/graphics/fb0/name ] && { echo "fb0: $(cat /sys/class/graphics/fb0/name) $(cat /sys/class/graphics/fb0/virtual_size)"; }
+if [ -e /dev/mem ]; then
+  echo "AON_HPD_STATUS(0xf8ce4028)=$(/usr/local/bin/devmem 0xf8ce4028 32 2>&1)"
+  echo "AON_IRQ_STATUS(0xf8ce4034)=$(/usr/local/bin/devmem 0xf8ce4034 32 2>&1)"
+fi
+command -v modetest >/dev/null 2>&1 && modetest -M hi3798mv320-vdp -c -p 2>&1 | head -n 80
+echo "--- AUDIO ---"
+cat /proc/asound/cards 2>&1
+ls /dev/snd 2>&1
+command -v aplay >/dev/null 2>&1 && aplay -l 2>&1
+echo "(To test HDMI tone: speaker-test -D plughw:0,0 -c 2 -t sine -f 440 -l 1)"
+echo "--- VDEC / VIDEO ---"
+ls -l /dev/video* /dev/media* 2>&1
+command -v v4l2-ctl >/dev/null 2>&1 && v4l2-ctl --list-devices 2>&1
+for v in /dev/video0 /dev/video1; do [ -e "$v" ] && { echo "== $v =="; v4l2-ctl -d "$v" --info 2>&1; }; done
+echo "--- INPUT / BUTTON ---"
+ls /dev/input 2>&1
+cat /proc/bus/input/devices 2>&1 | sed -n '1,60p'
+echo "--- TBX2 services ---"
+systemctl is-active tbx2-gpio-watch.service 2>&1
+systemctl is-active tbx2-rootfs-resize.service 2>&1
+tail -n 2 /var/log/gpio_watch.log 2>/dev/null
+echo "misc first bytes:"; dd if=/dev/mmcblk0 bs=512 skip=352256 count=1 2>/dev/null | head -c 16 | od -An -tx1
+echo "===== end report ====="
