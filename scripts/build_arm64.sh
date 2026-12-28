@@ -399,9 +399,9 @@ if [[ $base_variant != core ]]; then
     fi
 fi
 if [[ $variant == tbx2-2g* ]]; then
-    # CONFIG_TEST=y provides the test/[ applets used by init-auto's boot-mode
-    # and fallback branches; make sure both names are reachable in initramfs.
-    applets+=(losetup switch_root mkdir mknod test '[')
+    # CONFIG_TEST=y provides the test applet used by init-auto's boot-mode
+    # and fallback branches; keep it reachable in the initramfs.
+    applets+=(losetup switch_root mkdir mknod test)
 fi
 if [[ $hdmi ]]; then
     applets+=(chmod)

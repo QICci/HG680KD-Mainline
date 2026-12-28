@@ -39,10 +39,10 @@ configure_recovery_network() {
 #                           visible, and expose recovery web on :8080.
 start_recovery() {
     recovery_mode="$1"
-    if [ "$recovery_mode" != "fallback" ]; then
+    if test "$recovery_mode" != "fallback"; then
         recovery_mode="headless"
     fi
-    if [ "$recovery_mode" = "fallback" ]; then
+    if test "$recovery_mode" = "fallback"; then
         echo "=================================================="
         echo "  TBX2-2 ROOTFS FALLBACK (HDMI mirror stays on)"
         echo "=================================================="
@@ -63,7 +63,7 @@ start_recovery() {
     echo "        recovery partition LBA 4096 len 40960; misc LBA 352256."
     echo "  Do NOT write LBA 0 (stock bootloader)."
     echo "---"
-    if [ "$recovery_mode" = "fallback" ]; then
+    if test "$recovery_mode" = "fallback"; then
         echo "HDMI mirror stays active on http://192.168.1.222/ (port 80)."
         echo "RECOVERY UI: http://192.168.1.222:8080/ (rootfs upload only)"
         # recovery-web is compiled with -DTBX2_ROOTFS_ONLY for this firmware.
@@ -90,10 +90,10 @@ for n in 1 2 3; do
     # (active low), 0x00000004 while released.  Avoid case/bitwise arithmetic
     # in BusyBox ash on this minimal initramfs build.
     gpio6="$(devmem 0xf8b26010 32 2>/dev/null)"
-    if [ "$gpio6" = "0x00000000" ] || [ "$gpio6" = "0x0" ]; then
-        if [ "$button_samples" = "none" ]; then
+    if test "$gpio6" = "0x00000000" || test "$gpio6" = "0x0"; then
+        if test "$button_samples" = "none"; then
             button_samples="one"
-        elif [ "$button_samples" = "one" ]; then
+        elif test "$button_samples" = "one"; then
             button_samples="both"
         fi
     fi
@@ -104,7 +104,7 @@ sleep 3
 
 # A held black button at power-on enters headless network recovery; release it
 # after the recovery banner appears.  The button is active-low, so do not invert.
-if [ "$button_samples" = "both" ]; then
+if test "$button_samples" = "both"; then
     echo "Black recovery button held at boot (GPIO6_2 active low)"
     start_recovery headless
 fi
