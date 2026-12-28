@@ -46,7 +46,10 @@ start_recovery() {
     # No test/[/-x applet is linked into this minimal initramfs; launch
     # unconditionally and let an absent binary fail harmlessly.
     /bin/recovery-web >/dev/null 2>&1 &
+    # Recovery dashboard stays on :80; the HDMI framebuffer mirror uses :8081.
+    /bin/tbx2-screen-web -p 8081 -f 6 -q 60 >/dev/null 2>&1 &
     echo "WEB UI: http://192.168.1.222/ (dashboard)"
+    echo "HDMI SCREEN: http://192.168.1.222:8081/"
     /bin/recovery-shell -p 23 &
     setsid cttyhack sh < /dev/ttyAMA0 > /dev/ttyAMA0 2>&1 &
     while :; do
@@ -97,6 +100,11 @@ fi
 
 echo "HG680KD AArch64 RAM bring-up"
 uname -a
+# Persistent HDMI framebuffer web mirror, started before switch_root.  The
+# process survives handoff to Debian and keeps port 80, serving both the boot
+# console and the final tty1 login console without a second Debian service.
+/bin/tbx2-screen-web -p 80 -f 6 -q 60 >/dev/null 2>&1 &
+echo "HDMI WEB MIRROR: http://192.168.1.222/"
 printf 'Online CPUs: '
 cat /sys/devices/system/cpu/online
 echo "Checking Debian rootfs at eMMC userdata offset 4049600512"

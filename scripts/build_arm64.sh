@@ -413,6 +413,11 @@ if [[ $recovery ]]; then
     "$sysroot/bin/musl-gcc" -O2 -static -Wall -Wextra \
         -o "$out/recovery-web" "$inputs/recovery-web.c"
     printf 'file /bin/recovery-web %s/recovery-web 0755 0 0\n' "$out" >>"$list"
+    # Static HDMI framebuffer MJPEG web server.  It is started by init-auto /
+    # init-recovery on :80 (normal console) or :8081 (recovery dashboard).
+    "$sysroot/bin/musl-gcc" -O2 -static -Wall -Wextra -I "$inputs" \
+        -o "$out/tbx2-screen-web" "$inputs/tbx2-screen-web.c"
+    printf 'file /bin/tbx2-screen-web %s/tbx2-screen-web 0755 0 0\n' "$out" >>"$list"
 fi
 if [[ $bt ]]; then
     "$sysroot/bin/musl-gcc" -O2 -static -Wall -Wextra \

@@ -58,6 +58,8 @@ echo "---"
 
 # Tiny HTTP dashboard on port 80 (no test/[/-x applet linked into initramfs).
 /bin/recovery-web >/dev/null 2>&1 &
+# Live HDMI framebuffer view for recovery mode, linked from the dashboard.
+/bin/tbx2-screen-web -p 8081 -f 6 -q 60 >/dev/null 2>&1 &
 
 # Also give a shell on the serial console (ttyAMA0).
 setsid cttyhack sh < /dev/ttyAMA0 > /dev/ttyAMA0 2>&1 &
