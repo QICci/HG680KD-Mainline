@@ -1,0 +1,79 @@
+#!/bin/sh
+export PATH=/bin
+export USER=root
+export HOME=/
+export XDG_CONFIG_HOME=/etc
+
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+mount -t proc proc /proc 2>/dev/null
+mount -t sysfs sysfs /sys 2>/dev/null
+mkdir -p /dev/pts /dev/shm /tmp /run /newroot
+mount -t devpts devpts /dev/pts 2>/dev/null
+mount -t tmpfs tmpfs /tmp 2>/dev/null
+mount -t tmpfs tmpfs /run 2>/dev/null
+mknod /dev/mem c 1 1 2>/dev/null
+mknod /dev/loop0 b 7 0 2>/dev/null
+hostname -F /etc/hostname 2>/dev/null
+
+start_recovery() {
+    echo "=================================================="
+    echo "  TBX2-2 AUTO RECOVERY (initramfs, network)"
+    echo "=================================================="
+    # Clear the boot-recovery marker immediately so the next reboot returns to Debian.
+    dd if=/dev/zero of=/dev/mmcblk0 bs=512 seek=352256 count=1 conv=fsync 2>/dev/null
+    echo "misc boot-recovery marker cleared."
+    # Same write sequence as U-Boot's saved fephy_init environment.
+    devmem 0xf8a220cc 32 0
+    devmem 0xf8a220d0 32 0x100010
+    devmem 0xf8a22388 32 0x1
+    devmem 0xf8a223bc 32 0x10
+    devmem 0xf984300c 32 0x1f
+    sleep 1
+    ifconfig eth0 192.168.1.222 netmask 255.255.255.0 up
+    sleep 3
+    echo "Network:"
+    ifconfig eth0
+    echo "---"
+    echo "RECOVERY READY: TCP raw root shell 192.168.1.222:23 (no password)"
+    echo "  BusyBox tftp/wget available; reboot -f returns to Debian."
+    echo "  eMMC: kernel slot LBA 9437184 len 27648; rootfs LBA 7909376 len 917504;"
+    echo "        recovery partition LBA 4096 len 40960; misc LBA 352256 len 40960."
+    echo "  Do NOT write LBA 0 (stock bootloader)."
+    echo "---"
+    /bin/recovery-shell -p 23 &
+    setsid cttyhack sh < /dev/ttyAMA0 > /dev/ttyAMA0 2>&1 &
+    while :; do
+        sleep 3600
+    done
+}
+
+# A boot-recovery flag in the first misc sector (LBA 352256) selects network
+# recovery.  The normal U-Boot bootcmd does not inspect misc, so this check
+# lives in the initramfs of the regular kernel stored at LBA 9437184.
+if dd if=/dev/mmcblk0 of=/tmp/misc.bin bs=512 skip=352256 count=1 2>/dev/null &&
+   grep -q "boot-recovery" /tmp/misc.bin; then
+    echo "misc boot-recovery flag detected"
+    start_recovery
+fi
+
+echo "HG680KD AArch64 RAM bring-up"
+uname -a
+printf 'Online CPUs: '
+cat /sys/devices/system/cpu/online
+echo "Checking Debian rootfs at eMMC userdata offset 4049600512"
+if losetup -o 4049600512 /dev/loop0 /dev/mmcblk0; then
+    if mount -t ext4 -o rw /dev/loop0 /newroot; then
+        echo "Debian rootfs mounted; switching root"
+        mount -t proc proc /newroot/proc
+        mount -t sysfs sysfs /newroot/sys
+        mount -t devtmpfs devtmpfs /newroot/dev
+        exec switch_root /newroot /sbin/init
+    else
+        echo "ext4 mount failed; detaching loop device"
+        losetup -d /dev/loop0
+    fi
+else
+    echo "losetup failed; no rootfs at userdata offset"
+fi
+echo "Debian rootfs unavailable; entering network recovery"
+start_recovery

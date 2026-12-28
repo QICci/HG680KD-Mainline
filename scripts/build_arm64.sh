@@ -30,12 +30,14 @@ board_override=
 kernel_config_seed=
 btprobe=
 recovery=
+auto_recovery=
 case "$variant" in
     tbx2-512m) base_variant=all-2g; board_override=hi3798mv320-tbx2-2-arm64-512m ;;
     tbx2-2g) base_variant=all-2g; board_override=hi3798mv320-tbx2-2-arm64-2g ;;
     tbx2-2g-hdmi) base_variant=all-2g-hdmi; board_override=hi3798mv320-tbx2-2-arm64-2g ;;
     tbx2-2g-hdmi-btprobe) base_variant=all-2g-hdmi; board_override=hi3798mv320-tbx2-2-arm64-2g; btprobe=y ;;
     tbx2-2g-hdmi-recovery) base_variant=all-2g-hdmi; board_override=hi3798mv320-tbx2-2-arm64-2g; recovery=y ;;
+    tbx2-2g-hdmi-auto) base_variant=all-2g-hdmi; board_override=hi3798mv320-tbx2-2-arm64-2g; recovery=y; auto_recovery=y ;;
     7.3.5-vpu-probe) base_variant=all-2g-hdmi-bt-dvfs; vpu_probe=y ;;
     7.3.5-vdec) base_variant=all-2g-hdmi-bt-dvfs; vdec=y ;;
     7.3.5-vdp|7.3.6-vdp) base_variant=all-2g-hdmi-bt-dvfs; vdec=y; vdp=y ;;
@@ -340,7 +342,11 @@ cc -O2 -o "$out/gen_init_cpio" "$linux/usr/gen_init_cpio.c"
 list="$out/initramfs.list"
 init_src="$inputs/init-arm64"
 if [[ $recovery ]]; then
-    init_src="$inputs/init-recovery"
+    if [[ $auto_recovery ]]; then
+        init_src="$inputs/init-auto"
+    else
+        init_src="$inputs/init-recovery"
+    fi
 fi
 cat >"$list" <<EOF
 dir /bin 0755 0 0
