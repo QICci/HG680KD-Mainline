@@ -47,6 +47,11 @@ start_recovery() {
     done
 }
 
+# Wait for the asynchronous eMMC probe to create /dev/mmcblk0; this initramfs
+# starts much earlier than the old init-arm64, which had several seconds of
+# banner output before its first use of the eMMC.
+sleep 3
+
 # A boot-recovery flag in the first misc sector (LBA 352256) selects network
 # recovery.  The normal U-Boot bootcmd does not inspect misc, so this check
 # lives in the initramfs of the regular kernel stored at LBA 9437184.
