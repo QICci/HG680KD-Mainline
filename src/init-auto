@@ -39,17 +39,16 @@ start_recovery() {
     echo "---"
     echo "RECOVERY READY: TCP raw root shell 192.168.1.222:23 (no password)"
     echo "  BusyBox tftp/wget available; reboot -f returns to Debian."
-    echo "  eMMC: kernel slot LBA 9437184 len 27648; rootfs LBA 7909376 len 917504;"
+    echo "  eMMC: kernel slot LBA 0x1C00000 len 0x9000; rootfs LBA 0x78B000 len 0xE0000*;"
     echo "        recovery partition LBA 4096 len 40960; misc LBA 352256 len 40960."
     echo "  Do NOT write LBA 0 (stock bootloader)."
     echo "---"
     # No test/[/-x applet is linked into this minimal initramfs; launch
     # unconditionally and let an absent binary fail harmlessly.
     /bin/recovery-web >/dev/null 2>&1 &
-    # Recovery dashboard stays on :80; the HDMI framebuffer mirror uses :8081.
-    /bin/tbx2-screen-web -p 8081 -f 6 -q 60 >/dev/null 2>&1 &
+    # Recovery is headless on the device: no HDMI/screen service is started.
+    # Only the LAN-facing recovery web on :80 and raw shell on :23 are exposed.
     echo "WEB UI: http://192.168.1.222/ (dashboard)"
-    echo "HDMI SCREEN: http://192.168.1.222:8081/"
     /bin/recovery-shell -p 23 &
     setsid cttyhack sh < /dev/ttyAMA0 > /dev/ttyAMA0 2>&1 &
     while :; do
@@ -91,7 +90,7 @@ fi
 
 # A boot-recovery flag in the first misc sector (LBA 352256) selects network
 # recovery.  The normal U-Boot bootcmd does not inspect misc, so this check
-# lives in the initramfs of the regular kernel stored at LBA 9437184.
+# lives in the initramfs of the regular kernel stored at LBA 0x1C00000.
 if dd if=/dev/mmcblk0 of=/tmp/misc.bin bs=512 skip=352256 count=1 2>/dev/null &&
    grep -q "boot-recovery" /tmp/misc.bin; then
     echo "misc boot-recovery flag detected"
@@ -103,7 +102,7 @@ uname -a
 # Persistent HDMI framebuffer web mirror, started before switch_root.  The
 # process survives handoff to Debian and keeps port 80, serving both the boot
 # console and the final tty1 login console without a second Debian service.
-/bin/tbx2-screen-web -p 80 -f 6 -q 60 >/dev/null 2>&1 &
+/bin/tbx2-screen-web -p 80 -f 10 -q 60 >/dev/null 2>&1 &
 echo "HDMI WEB MIRROR: http://192.168.1.222/"
 printf 'Online CPUs: '
 cat /sys/devices/system/cpu/online

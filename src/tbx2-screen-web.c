@@ -39,7 +39,7 @@ static struct fb_var_screeninfo vin;
 static struct fb_fix_screeninfo fin;
 static size_t fb_size;
 static unsigned char *raw_buf, *rgb_buf, *prev_rgb;
-static int out_w, out_h, scale_f = 1, quality = 60, fps = 6;
+static int out_w, out_h, scale_f = 1, quality = 60, fps = 10;
 static int have_prev = 0;
 static struct ring_frame ring[MAX_RING];
 static int ring_count = 0, ring_head = 0;
@@ -75,9 +75,9 @@ static int send_stream_frame(int fd, const unsigned char *jpg, size_t len)
     int n = snprintf(hdr, sizeof(hdr),
         "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %zu\r\n\r\n", len);
     if (n <= 0) return 0;
-    return send_all(fd, hdr, (size_t)n, 2500) &&
-           send_all(fd, jpg, len, 2500) &&
-           send_all(fd, "\r\n", 2, 2500);
+    return send_all(fd, hdr, (size_t)n, 1200) &&
+           send_all(fd, jpg, len, 1200) &&
+           send_all(fd, "\r\n", 2, 1200);
 }
 
 static void jpeg_cb(void *ctx, void *data, int size)
@@ -197,19 +197,52 @@ static const char *page_html =
 "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
 "<meta name='viewport' content='width=device-width,initial-scale=1'>"
 "<title>TBX2-2 HDMI 实时画面</title><style>"
-"*{box-sizing:border-box}body{margin:0;background:#0a0e13;color:#d6e2ec;font-family:system-ui,'Segoe UI',sans-serif}"
-"header{display:flex;align-items:center;gap:14px;padding:12px 18px;border-bottom:1px solid #1d2a35;background:#0f151c}"
-"header b{font-size:17px}header span{color:#7f95a8;font-size:13px}"
-"#wrap{padding:14px;display:flex;justify-content:center}"
-"#screen{display:block;max-width:100%;max-height:calc(100vh - 112px);width:auto;height:auto;"
-"background:#000;border:1px solid #22303c;border-radius:4px;box-shadow:0 0 24px #000}"
-"footer{padding:8px 18px;color:#6d8192;font-size:13px}footer a{color:#69b7ff;text-decoration:none;margin-right:14px}"
-"</style></head><body><header><b>TBX2-2 实时 HDMI 画面</b>"
-"<span>http://192.168.1.222 · 直接读取 VDP 帧缓冲</span></header>"
-"<div id='wrap'><img id='screen' src='/stream.mjpeg?replay=1' alt='HDMI 实时画面'></div>"
-"<footer><a href='/snapshot.jpg' target='_blank'>截屏</a><a href='/status' target='_blank'>状态</a>"
-"启动控制台与恢复模式均可查看</footer><script>"
-"const im=document.getElementById('screen');let t;im.onerror=()=>{clearTimeout(t);t=setTimeout(()=>{im.src='/stream.mjpeg?replay=1&t='+Date.now();},1500);};"
+"*{box-sizing:border-box}body{margin:0;background:#0a0e13;color:#d6e2ec;font-family:system-ui,'Segoe UI',sans-serif;overflow:hidden}"
+"header{display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px;padding:9px 16px;border-bottom:1px solid #1d2a35;background:#0f151c}"
+"header b{font-size:16px}header .host{color:#7f95a8;font-size:12px}"
+".pill{display:flex;align-items:center;gap:7px;font-size:13px;background:#0b1620;border:1px solid #1f3444;border-radius:99px;padding:4px 10px}"
+".dot{width:8px;height:8px;border-radius:50%;background:#f0a020;box-shadow:0 0 8px #f0a020}"
+".dot.ok{background:#4ee6a8;box-shadow:0 0 8px #4ee6a8}.dot.bad{background:#ff5a70;box-shadow:0 0 8px #ff5a70}"
+"#rtt{color:#8fb4cc;font-size:12px;font-variant-numeric:tabular-nums}"
+"button{font:inherit;font-size:12px;cursor:pointer;border-radius:8px;padding:5px 10px;border:1px solid #2e557d;background:#12243e;color:#dcecff}"
+"button:hover{border-color:#55d9ff;color:#fff}"
+"#wrap{padding:10px 14px 8px;display:flex;justify-content:center;align-items:flex-start;height:calc(100vh - 88px)}"
+"#screen{display:block;max-width:100%;max-height:100%;width:auto;height:auto;background:#000;border:1px solid #22303c;border-radius:4px;box-shadow:0 0 24px #000}"
+"footer{padding:5px 16px;color:#6d8192;font-size:12px;display:flex;gap:14px;align-items:center}"
+"footer a{color:#69b7ff;text-decoration:none}"
+"#modal{position:fixed;inset:0;z-index:999;display:none;align-items:center;justify-content:center;background:rgba(4,8,12,.78);backdrop-filter:blur(3px)}"
+"#modal.show{display:flex}"
+".mbox{width:min(88vw,460px);background:#111a23;border:1px solid #b33a4d;border-radius:14px;padding:26px 24px;text-align:center;box-shadow:0 20px 60px #000}"
+".mbox h2{margin:0 0 10px;font-size:22px;color:#ff6b7f}.mbox p{margin:0;color:#b9c9d8;font-size:14px;line-height:1.7}"
+".mbox .sub{margin-top:10px;color:#6f8496;font-size:12px}"
+"</style></head><body><header><b>TBX2-2 实时 HDMI 画面</b><span class='host' id='host'></span>"
+"<div class='pill'><i class='dot' id='dot'></i><span id='linktext'>正在握手…</span></div>"
+"<span id='rtt'>--</span><button onclick='startReplay()'>回放启动过程</button></header>"
+"<div id='wrap'><img id='screen' src='/stream.mjpeg?replay=0' alt='HDMI 实时画面'></div>"
+"<footer><a href='/snapshot.jpg' target='_blank'>当前截屏</a><a href='/status' target='_blank'>状态</a>"
+"<span>实时流；启动后点击“回放启动过程”可重看启动日志</span></footer>"
+"<div id='modal'><div class='mbox'><h2 id='mtitle'>失去链接</h2><p id='mtext'>与设备的连接已断开，正在自动重连…</p>"
+"<p class='sub' id='msub'>请检查网线 / 设备是否在重启</p></div></div><script>"
+"var host=location.hostname||'192.168.1.222';document.getElementById('host').textContent='http://'+host+'/';"
+"var im=document.getElementById('screen'),dot=document.getElementById('dot'),lt=document.getElementById('linktext'),rt=document.getElementById('rtt'),modal=document.getElementById('modal'),mtitle=document.getElementById('mtitle'),mtext=document.getElementById('mtext');"
+"var fail=0,online=false,hadOffline=false,retry=null;"
+"function showModal(title,text){mtitle.textContent=title;mtext.textContent=text;modal.className='show';}"
+"function hideModal(){modal.className='';}"
+"function setState(ok,msg){online=ok;dot.className='dot '+(ok?'ok':'bad');lt.textContent=ok?'链路正常':(msg||'失去链接');if(ok)hideModal();else showModal('失去链接',msg||'与设备的连接已断开，正在自动重连…');}"
+"function startStream(replay){im.src='/stream.mjpeg?replay='+(replay?1:0)+'&t='+Date.now();}"
+"function startReplay(){startStream(true);}"
+"im.onerror=function(){setState(false,'实时画面流已断开，正在自动重连…');clearTimeout(retry);retry=setTimeout(function(){retry=null;startStream(false);},1500);};"
+"im.onload=function(){setState(true,'链路正常');};"
+"function pingLoop(){"
+"var t0=Date.now(),ctrl=new AbortController(),timer=setTimeout(function(){ctrl.abort();},1200);"
+"function done(){clearTimeout(timer);}"
+"fetch('/ping?t='+t0,{cache:'no-store',signal:ctrl.signal}).then(function(r){if(!r.ok)throw new Error('http '+r.status);return r.json();}).then(function(j){"
+"done();var t1=Date.now(),rtt=t1-t0,off=Math.round(j.s-(t0+t1)/2);"
+"rt.textContent='握手 RTT '+rtt+' ms · 时钟偏移 '+(off>=0?'+':'')+off+' ms';fail=0;setState(true,'链路正常');"
+"if(hadOffline){hadOffline=false;startStream(false);}"
+"}).catch(function(e){done();fail++;hadOffline=true;if(fail>=2){setState(false,'与设备的连接已断开，正在自动重连…');}});"
+"}"
+"setInterval(pingLoop,700);pingLoop();"
 "</script></body></html>";
 
 static void handle_root(void)
@@ -249,9 +282,16 @@ static void handle_root(void)
                     int idx = (start + i) % MAX_RING;
                     if (!ring[idx].p) continue;
                     if (!send_stream_frame(fd, ring[idx].p, ring[idx].len)) { slot = -1; break; }
-                    usleep(60000);
+                    usleep(15000);
                 }
                 if (slot < 0) { close(fd); continue; }
+            } else if (ring_count > 0) {
+                /* live mode: push the newest frame immediately so a static
+                   console still appears at once instead of waiting for a change */
+                int idx = (ring_head + ring_count - 1) % MAX_RING;
+                if (ring[idx].p && !send_stream_frame(fd, ring[idx].p, ring[idx].len)) {
+                    close(fd); continue;
+                }
             }
             fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
             clients[slot].fd = fd;
@@ -288,6 +328,24 @@ static void handle_root(void)
                 out_w, out_h, fps, frame_seq, frame_seq, nc, ring_count, up);
             char h[256];
             int hn = snprintf(h, sizeof(h), "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", n);
+            send_all(fd, h, (size_t)hn, 3000); send_all(fd, body, (size_t)n, 3000);
+            close(fd);
+        } else if (strcmp(path, "/ping") == 0 || strcmp(path, "/api/ping") == 0) {
+            struct timespec ts;
+            clock_gettime(CLOCK_REALTIME, &ts);
+            long long now_ms = (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+            long long t = 0;
+            if (query) {
+                char *tp = strstr(query, "t=");
+                if (tp) t = strtoll(tp + 2, NULL, 10);
+            }
+            char body[256];
+            int n = snprintf(body, sizeof(body),
+                "{\"ok\":true,\"t\":%lld,\"s\":%lld,\"seq\":%lu}\n",
+                t, now_ms, frame_seq);
+            char h[256];
+            int hn = snprintf(h, sizeof(h),
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n", n);
             send_all(fd, h, (size_t)hn, 3000); send_all(fd, body, (size_t)n, 3000);
             close(fd);
         } else {
