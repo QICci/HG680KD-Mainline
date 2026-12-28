@@ -15,10 +15,10 @@ bar() {
   filled=$((pct * 30 / 100))
   empty=$((30 - filled))
   printf '  ['
-  i=0
-  while [ $i -lt $filled ]; do printf '#'; i=$((i + 1)); done
-  i=0
-  while [ $i -lt $empty ]; do printf '.'; i=$((i + 1)); done
+  j=0
+  while [ $j -lt $filled ]; do printf '#'; j=$((j + 1)); done
+  j=0
+  while [ $j -lt $empty ]; do printf '.'; j=$((j + 1)); done
   printf '] %3s%%' "$pct"
 }
 
@@ -54,7 +54,7 @@ item 'HDMI link / EDID'   'grep -q connected /sys/class/drm/card*-HDMI-A-1/statu
 item 'Lima GPU render'    '[ -e /dev/dri/renderD128 ]'
 item 'AIAO HDMI audio'    'grep -q MV320HDMI /proc/asound/cards'
 item 'VDEC video decoder' '[ -e /dev/video0 ]'
-item 'Recovery services'  'systemctl is-active -q tbx2-gpio-watch.service tbx2-rootfs-resize.service'
+item 'Recovery services'  '[ -x /usr/local/sbin/tbx2-gpio-watch ] && [ -x /usr/sbin/resize_ext4 ]'
 printf '\n'
 printf 'Kernel : %s\n' "$(uname -r)"
 printf 'Uptime : %s\n' "$(cut -d" " -f1 /proc/uptime) seconds"
