@@ -56,14 +56,18 @@ start_recovery() {
 # GPIO6_2 (PL061 bank 6, DATA at 0xf8b26000 + 0x3fc).  Released reads bit 2 = 1
 # (0x1E on TBX2-2); held reads bit 2 = 0 (0x1A).  Require 2 of 3 samples so a
 # single noisy read cannot trigger recovery.
-button_samples=0
+button_samples="none"
 for n in 1 2 3; do
     # Masked PL061 access for GPIO6_2 only: read 0 while the button is held
     # (active low), 0x00000004 while released.  Avoid case/bitwise arithmetic
     # in BusyBox ash on this minimal initramfs build.
     gpio6="$(devmem 0xf8b26010 32 2>/dev/null)"
     if [ "$gpio6" = "0x00000000" ] || [ "$gpio6" = "0x0" ]; then
-        button_samples=$((button_samples + 1))
+        if [ "$button_samples" = "none" ]; then
+            button_samples="one"
+        elif [ "$button_samples" = "one" ]; then
+            button_samples="both"
+        fi
     fi
     sleep 1
 done
@@ -72,7 +76,7 @@ sleep 3
 
 # A held black button at power-on enters network recovery; release it after
 # the recovery banner appears.  The button is active-low, so do not invert it.
-if [ "$button_samples" -ge 2 ]; then
+if [ "$button_samples" = "both" ]; then
     echo "Black recovery button held at boot (GPIO6_2 active low)"
     start_recovery
 fi
