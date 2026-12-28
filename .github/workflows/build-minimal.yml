@@ -65,6 +65,17 @@ jobs:
           root="$HOME/hg680kd-mainline"
           bash scripts/build_arm64.sh "$root" "$root/inputs" "$TARGET_VARIANT"
 
+      - name: Resolve release directory
+        id: release
+        run: |
+          set -euo pipefail
+          if [ "$TARGET_VARIANT" = tbx2-2g-media ]; then
+            dir=release-arm64-7.3.6-all-2g-hdmi-media
+          else
+            dir="release-arm64-$TARGET_VARIANT"
+          fi
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
       - name: Pack legacy ARM64 uImage
         run: |
           set -euo pipefail
@@ -85,7 +96,7 @@ jobs:
           else
             dtb=hi3798mv320-tbx2-2-arm64-512m.dtb
           fi
-          rel="$root/out/release-arm64-$variant"
+          rel="$root/out/${{ steps.release.outputs.dir }}"
           python3 scripts/pack_arm64.py --image "$rel/Image" --dtb "$rel/$dtb" --out "$rel" --name uImage
           ls -lh "$rel/uImage" "$rel/Image" "$rel/$dtb"
           cat "$rel/BOOT-SHA256SUMS"
@@ -112,10 +123,10 @@ jobs:
         with:
           name: arm64-${{ env.TARGET_VARIANT }}-ram-image
           path: |
-            /home/runner/hg680kd-mainline/out/release-arm64-${{ env.TARGET_VARIANT }}/uImage
-            /home/runner/hg680kd-mainline/out/release-arm64-${{ env.TARGET_VARIANT }}/BOOT-SHA256SUMS
-            /home/runner/hg680kd-mainline/out/release-arm64-${{ env.TARGET_VARIANT }}/SHA256SUMS
-            /home/runner/hg680kd-mainline/out/release-arm64-${{ env.TARGET_VARIANT }}/kernel.config
-            /home/runner/hg680kd-mainline/out/release-arm64-${{ env.TARGET_VARIANT }}.tar.gz
+            /home/runner/hg680kd-mainline/out/${{ steps.release.outputs.dir }}/uImage
+            /home/runner/hg680kd-mainline/out/${{ steps.release.outputs.dir }}/BOOT-SHA256SUMS
+            /home/runner/hg680kd-mainline/out/${{ steps.release.outputs.dir }}/SHA256SUMS
+            /home/runner/hg680kd-mainline/out/${{ steps.release.outputs.dir }}/kernel.config
+            /home/runner/hg680kd-mainline/out/${{ steps.release.outputs.dir }}.tar.gz
           if-no-files-found: error
           retention-days: 7
