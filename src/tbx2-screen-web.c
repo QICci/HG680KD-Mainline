@@ -30,7 +30,7 @@
 
 struct jpeg_buf { unsigned char *p; size_t len, cap; };
 struct ring_frame { unsigned char *p; size_t len; unsigned long seq; };
-struct client { int fd; };
+struct client { int fd; long long last_ms; };
 
 static int listen_fd = -1;
 static int frame_fd = -1;
@@ -49,6 +49,7 @@ static struct client clients[MAX_CLIENTS];
 static struct timespec started_at;
 
 static void die(const char *msg) { perror(msg); exit(1); }
+static long long mono_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
 
 static int send_all(int fd, const void *buf, size_t len, int timeout_ms)
 {
@@ -166,16 +167,36 @@ static void reap_clients(void)
     }
 }
 
+static int client_send(int slot, const unsigned char *jpg, size_t len)
+{
+    if (clients[slot].fd < 0) return 0;
+    if (!send_stream_frame(clients[slot].fd, jpg, len)) {
+        close(clients[slot].fd);
+        clients[slot].fd = -1;
+        return 0;
+    }
+    clients[slot].last_ms = mono_ms();
+    return 1;
+}
+
 static int broadcast(const unsigned char *jpg, size_t len)
 {
     for (int i = 0; i < MAX_CLIENTS; i++) {
-        if (clients[i].fd < 0) continue;
-        if (!send_stream_frame(clients[i].fd, jpg, len)) {
-            close(clients[i].fd);
-            clients[i].fd = -1;
-        }
+        if (clients[i].fd >= 0) client_send(i, jpg, len);
     }
     return 1;
+}
+
+/* A static console produces no changed frames.  Keep every live MJPEG
+   connection fed with the newest frame so browsers finish loading it (and
+   detect dead links) instead of waiting forever for the next boundary. */
+static void heartbeat_clients(const unsigned char *jpg, size_t len)
+{
+    long long now = mono_ms();
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        if (clients[i].fd >= 0 && now - clients[i].last_ms >= 700)
+            client_send(i, jpg, len);
+    }
 }
 
 static void tick_frame(void)
@@ -295,6 +316,7 @@ static void handle_root(void)
             }
             fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
             clients[slot].fd = fd;
+            clients[slot].last_ms = mono_ms();
         } else if (strcmp(path, "/snapshot.jpg") == 0) {
             unsigned char *jpg = NULL; size_t len = 0;
             if (ring_count > 0) {
@@ -395,8 +417,10 @@ int main(int argc, char **argv)
     sa.sin_family = AF_INET; sa.sin_addr.s_addr = htonl(INADDR_ANY); sa.sin_port = htons((uint16_t)port);
     if (bind(listen_fd, (struct sockaddr *)&sa, sizeof(sa)) < 0) die("bind");
     if (listen(listen_fd, 16) < 0) die("listen");
+    fcntl(listen_fd, F_SETFL, fcntl(listen_fd, F_GETFL, 0) | O_NONBLOCK);
     for (int i = 0; i < MAX_CLIENTS; i++) clients[i].fd = -1;
     struct timespec last = {0, 0};
+    long long last_heartbeat = 0;
     for (;;) {
         struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
         long ms = (now.tv_sec - last.tv_sec) * 1000L + (now.tv_nsec - last.tv_nsec) / 1000000L;
@@ -404,6 +428,14 @@ int main(int argc, char **argv)
         if (ms >= 1000 / fps) {
             tick_frame();
             last = now;
+        }
+        if (ring_count > 0) {
+            long long hm = mono_ms();
+            if (hm - last_heartbeat >= 700) {
+                int idx = (ring_head + ring_count - 1) % MAX_RING;
+                if (ring[idx].p) heartbeat_clients(ring[idx].p, ring[idx].len);
+                last_heartbeat = hm;
+            }
         }
         int timeout = 1000 / fps - (int)ms;
         if (timeout < 5) timeout = 5; if (timeout > 200) timeout = 200;
