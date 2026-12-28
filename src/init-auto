@@ -20,7 +20,9 @@ start_recovery() {
     echo "  TBX2-2 AUTO RECOVERY (initramfs, network)"
     echo "=================================================="
     # Clear the boot-recovery marker immediately so the next reboot returns to Debian.
-    dd if=/dev/zero of=/dev/mmcblk0 bs=512 seek=352256 count=1 conv=fsync 2>/dev/null
+    # BusyBox dd does not support GNU conv=fsync; plain write + sync works.
+    dd if=/dev/zero of=/dev/mmcblk0 bs=512 seek=352256 count=1 2>/dev/null
+    sync
     echo "misc boot-recovery marker cleared."
     # Same write sequence as U-Boot's saved fephy_init environment.
     devmem 0xf8a220cc 32 0

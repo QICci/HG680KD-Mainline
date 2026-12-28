@@ -21,7 +21,8 @@ echo "=================================================="
 # u-boot boot_select() keys off "boot-recovery" at the start of misc.
 # Clear the first misc sector immediately so the next reboot returns to Debian.
 # misc starts at LBA 352256 (0x56000).
-dd if=/dev/zero of=/dev/mmcblk0 bs=512 seek=352256 count=1 conv=fsync 2>/dev/null
+dd if=/dev/zero of=/dev/mmcblk0 bs=512 seek=352256 count=1 2>/dev/null
+sync
 echo "misc boot-recovery marker cleared."
 
 # Same write sequence as U-Boot's saved fephy_init environment:
