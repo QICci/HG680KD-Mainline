@@ -31,7 +31,6 @@
 		interrupts = <GIC_SPI 51 IRQ_TYPE_LEVEL_HIGH>;
 		clocks = <&uart_clock>, <&uart_clock>;
 		clock-names = "uartclk", "apb_pclk";
-		uart-has-rtscts;
 
 		bluetooth {
 			compatible = "realtek,rtl8761btv-bt";
