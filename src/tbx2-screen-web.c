@@ -148,6 +148,24 @@ static void ring_push(const unsigned char *jpg, size_t len)
     ring_bytes += len;
 }
 
+static void reap_clients(void)
+{
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        if (clients[i].fd < 0) continue;
+        struct pollfd p = { clients[i].fd, POLLIN | POLLRDHUP, 0 };
+        int r = poll(&p, 1, 0);
+        if (r <= 0) continue;
+        if (p.revents & (POLLIN | POLLHUP | POLLERR | POLLRDHUP)) {
+            char tmp;
+            ssize_t rr = recv(clients[i].fd, &tmp, 1, MSG_PEEK | MSG_DONTWAIT);
+            if (rr <= 0) {
+                close(clients[i].fd);
+                clients[i].fd = -1;
+            }
+        }
+    }
+}
+
 static int broadcast(const unsigned char *jpg, size_t len)
 {
     for (int i = 0; i < MAX_CLIENTS; i++) {
@@ -210,8 +228,9 @@ static void handle_root(void)
         char path[512] = {0}, method[16] = {0};
         sscanf(req, "%15s %511s", method, path);
         char *q = strchr(path, '?');
+        char *query = NULL;
         int replay = 0;
-        if (q) { if (strstr(q, "replay=1")) replay = 1; *q = 0; }
+        if (q) { query = q + 1; if (strstr(q, "replay=1")) replay = 1; *q = 0; }
         if (strcmp(path, "/") == 0 || strcmp(path, "/index.html") == 0) {
             char h[256];
             int n = snprintf(h, sizeof(h), "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: %zu\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", strlen(page_html));
@@ -239,8 +258,15 @@ static void handle_root(void)
         } else if (strcmp(path, "/snapshot.jpg") == 0) {
             unsigned char *jpg = NULL; size_t len = 0;
             if (ring_count > 0) {
-                int idx = (ring_head + ring_count - 1) % MAX_RING;
-                jpg = ring[idx].p; len = ring[idx].len;
+                int frame = ring_count - 1;
+                if (query) {
+                    char *fp = strstr(query, "frame=");
+                    if (fp) { frame = atoi(fp + 6); }
+                }
+                if (frame < 0) frame = 0;
+                if (frame >= ring_count) frame = ring_count - 1;
+                int idx = (ring_head + frame) % MAX_RING;
+                if (ring[idx].p) { jpg = ring[idx].p; len = ring[idx].len; }
             }
             char h[256];
             if (jpg) {
@@ -326,6 +352,7 @@ int main(int argc, char **argv)
         struct pollfd pfd = { listen_fd, POLLIN, 0 };
         int pr = poll(&pfd, 1, timeout);
         if (pr > 0 && (pfd.revents & POLLIN)) handle_root();
+        reap_clients();
     }
     return 0;
 }
