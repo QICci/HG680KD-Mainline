@@ -1,0 +1,192 @@
+name: build-alpine-rootfs
+
+on:
+  workflow_dispatch:
+    inputs:
+      ssh_pubkey:
+        description: 'SSH public key installed for root'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  ALPINE_VERSION: '3.25.1'
+  ALPINE_BRANCH: 'v3.25'
+  ALPINE_SHA256: 'ec3045bc27d4fdb0a6f4405f7f8a71058477832225c03f853f062e949d442964'
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install qemu-user, binfmt and e2fsprogs
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y qemu-user-static binfmt-support e2fsprogs openssl ca-certificates curl
+          sudo update-binfmts --enable qemu-aarch64 || true
+          test -e /proc/sys/fs/binfmt_misc/qemu-aarch64
+
+      - name: Download and verify Alpine minirootfs
+        run: |
+          set -euo pipefail
+          url="https://dl-cdn.alpinelinux.org/alpine/${ALPINE_BRANCH}/releases/aarch64/alpine-minirootfs-${ALPINE_VERSION}-aarch64.tar.gz"
+          curl -fL --retry 3 -o alpine-minirootfs.tar.gz "$url"
+          echo "${ALPINE_SHA256}  alpine-minirootfs.tar.gz" | sha256sum -c -
+          sudo mkdir -p rootfs
+          sudo tar -xzf alpine-minirootfs.tar.gz -C rootfs
+          sudo cp /usr/bin/qemu-aarch64-static rootfs/usr/bin/qemu-aarch64-static
+          sudo cp /etc/resolv.conf rootfs/etc/resolv.conf
+
+      - name: Install dropbear in Alpine rootfs
+        run: |
+          set -euo pipefail
+          cleanup() {
+            sudo umount rootfs/dev rootfs/proc rootfs/sys 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          sudo mount --bind /dev rootfs/dev
+          sudo mount -t proc proc rootfs/proc
+          sudo mount -t sysfs sysfs rootfs/sys
+          sudo chroot rootfs /bin/sh -c 'apk add --no-cache dropbear'
+          sudo rm -f rootfs/etc/resolv.conf
+
+      - name: Configure Alpine TBX2 test rootfs
+        env:
+          SSH_PUBKEY: ${{ inputs.ssh_pubkey }}
+        run: |
+          set -euo pipefail
+          root_hash="$(openssl passwd -6 -salt tbx2test tbx2)"
+          sudo python3 - "$root_hash" <<'PY'
+          import sys
+
+          path = "rootfs/etc/shadow"
+          lines = open(path, encoding="utf-8").read().splitlines()
+          out = []
+          for line in lines:
+              fields = line.split(":")
+              if fields[0] == "root":
+                  fields[1] = sys.argv[1]
+              out.append(":".join(fields))
+          open(path, "w", encoding="utf-8").write("\n".join(out) + "\n")
+          PY
+
+          sudo tee rootfs/etc/hostname >/dev/null <<'EOF'
+          tbx2-alpine
+          EOF
+          sudo tee rootfs/etc/hosts >/dev/null <<'EOF'
+          127.0.0.1 localhost
+          127.0.1.1 tbx2-alpine
+          192.168.1.222 tbx2-alpine
+          169.254.102.83 tbx2-alpine
+          EOF
+          sudo tee rootfs/etc/resolv.conf >/dev/null <<'EOF'
+          nameserver 192.168.1.1
+          nameserver 8.8.8.8
+          EOF
+          sudo tee rootfs/etc/fstab >/dev/null <<'EOF'
+          /dev/loop0 / ext4 rw,noatime 0 0
+          proc /proc proc defaults 0 0
+          sysfs /sys sysfs defaults 0 0
+          tmpfs /tmp tmpfs defaults 0 0
+          EOF
+          sudo tee rootfs/etc/inittab >/dev/null <<'EOF'
+          # TBX2-2 Alpine test rootfs: BusyBox init directly, no OpenRC dependency.
+          ::sysinit:/bin/sh /etc/tbx2-boot.sh
+          tty1::respawn:/sbin/getty 38400 tty1
+          ttyAMA0::respawn:/bin/sh -l
+          ::ctrlaltdel:/sbin/reboot
+          ::shutdown:/bin/umount -a -r
+          EOF
+          sudo tee rootfs/etc/tbx2-boot.sh >/dev/null <<'EOF'
+          #!/bin/sh
+          export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+          mount -t proc proc /proc 2>/dev/null
+          mount -t sysfs sysfs /sys 2>/dev/null
+          mount -t devtmpfs devtmpfs /dev 2>/dev/null
+          mkdir -p /dev/pts /run /var/run /var/log /tmp /etc/dropbear /root
+          chmod 1777 /tmp
+          mount -t devpts devpts /dev/pts 2>/dev/null
+          mount -t tmpfs tmpfs /run 2>/dev/null
+          mount -t tmpfs tmpfs /tmp 2>/dev/null
+          hostname -F /etc/hostname 2>/dev/null || hostname tbx2-alpine
+          # Normal public-firmware autoboot already initializes the GMAC PHY.
+          ifconfig lo 127.0.0.1 up 2>/dev/null || ip link set lo up 2>/dev/null
+          ifconfig eth0 up 2>/dev/null || ip link set eth0 up 2>/dev/null
+          sleep 2
+          ifconfig eth0 192.168.1.222 netmask 255.255.255.0 up 2>/dev/null || ip addr replace 192.168.1.222/24 dev eth0 2>/dev/null || ip addr add 192.168.1.222/24 dev eth0 2>/dev/null
+          ifconfig eth0:0 169.254.102.83 netmask 255.255.0.0 up 2>/dev/null || ip addr replace 169.254.102.83/16 dev eth0 2>/dev/null || ip addr add 169.254.102.83/16 dev eth0 2>/dev/null
+          ip route add default via 192.168.1.1 2>/dev/null || route add default gw 192.168.1.1 2>/dev/null
+          /usr/sbin/dropbear -R -p 22 2>/var/log/dropbear.log
+          {
+            echo
+            echo "TBX2-2 ALPINE TEST ROOTFS"
+            echo "Alpine $(cat /etc/alpine-release 2>/dev/null) / $(uname -srm 2>/dev/null)"
+            echo "Network: eth0 192.168.1.222/24 + 169.254.102.83/16"
+            echo "SSH: dropbear :22 root / tbx2 (or installed public key)"
+            echo "Serial: ttyAMA0 115200 auto root shell; framebuffer login: tty1"
+            echo
+          } > /dev/tty1 2>/dev/null
+          echo "TBX2-2 ALPINE TEST ROOTFS READY: Alpine $(cat /etc/alpine-release) / $(uname -srm)" > /dev/console 2>/dev/null
+          EOF
+          sudo tee rootfs/etc/motd >/dev/null <<'EOF'
+          TBX2-2 Alpine Linux 3.25.1 test rootfs (replaceable system slot)
+          Serial ttyAMA0: auto root shell. SSH: dropbear port 22, root / tbx2.
+          Network: 192.168.1.222/24 and 169.254.102.83/16 on eth0.
+          EOF
+          sudo tee rootfs/etc/issue >/dev/null <<'EOF'
+          TBX2-2 Alpine Linux 3.25.1 test rootfs (aarch64) on tty1
+          EOF
+          sudo chmod 0755 rootfs/etc/tbx2-boot.sh
+          sudo chmod 0700 rootfs/root
+          sudo mkdir -p rootfs/root/.ssh
+          sudo chmod 0700 rootfs/root/.ssh
+          if [ -n "${SSH_PUBKEY}" ]; then
+            printf '%s\n' "${SSH_PUBKEY}" | sudo tee rootfs/root/.ssh/authorized_keys >/dev/null
+            sudo chmod 0600 rootfs/root/.ssh/authorized_keys
+          fi
+          sudo mkdir -p rootfs/var/log rootfs/var/run rootfs/run rootfs/tmp
+          sudo chmod 1777 rootfs/tmp
+          sudo chmod 0755 rootfs/var/log rootfs/var/run rootfs/run
+          sudo chroot rootfs /bin/sh -c 'echo "rootfs check: Alpine $(cat /etc/alpine-release)"; id; test -x /sbin/init || test -L /sbin/init; test -x /usr/sbin/dropbear; /bin/busybox --list | grep -x ifconfig; echo rootfs-check-ok'
+          sudo rm -f rootfs/usr/bin/qemu-aarch64-static
+          sudo rm -rf rootfs/var/cache/apk/*
+
+      - name: Create ext4 root filesystem image
+        run: |
+          set -euo pipefail
+          img_mb=256
+          size_mb=$(sudo du -sm rootfs | awk '{print $1}')
+          echo "rootfs=${size_mb}MiB image=${img_mb}MiB" | tee rootfs-info.txt
+          truncate -s "${img_mb}M" alpine-tbx2-rootfs.img
+          sudo mkfs.ext4 -F -L tbx2alpine -m 1 -d rootfs alpine-tbx2-rootfs.img
+          sudo chown "$USER" alpine-tbx2-rootfs.img
+          sudo e2fsck -fn alpine-tbx2-rootfs.img
+          sudo debugfs -R "ls -l /sbin" alpine-tbx2-rootfs.img | grep -E "init" || true
+          echo "alpine_release=$(sudo debugfs -R 'cat /etc/alpine-release' alpine-tbx2-rootfs.img 2>/dev/null | tr -d '\r\n')" | tee -a rootfs-info.txt
+          {
+            echo "label=tbx2alpine"
+            echo "alpine_version=${ALPINE_VERSION} arch=aarch64"
+            echo "root_password=tbx2"
+            echo "network=192.168.1.222/24 + 169.254.102.83/16 on eth0"
+            echo "serial=ttyAMA0 115200 auto root shell; tty1 getty"
+            echo "ssh=dropbear port 22 root/tbx2 (+ optional supplied pubkey)"
+          } >> rootfs-info.txt
+          sha256sum alpine-tbx2-rootfs.img > SHA256SUMS
+          cat SHA256SUMS
+          ls -lh alpine-tbx2-rootfs.img
+
+      - name: Upload Alpine test rootfs artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: alpine-tbx2-rootfs
+          path: |
+            alpine-tbx2-rootfs.img
+            SHA256SUMS
+            rootfs-info.txt
+          if-no-files-found: error
+          retention-days: 30
