@@ -19,13 +19,14 @@ if [[ $variant == 7.2.5-* ]]; then
 elif [[ $variant == 7.3.5-* ]]; then
     linux_ver=7.3.5
     base_variant=${variant#7.3.5-}
-elif [[ $variant == 7.3.6-vdp || $variant == 7.3.6-aiao ]]; then
+elif [[ $variant == 7.3.6-vdp || $variant == 7.3.6-aiao || $variant == tbx2-2g-media ]]; then
     linux_ver=7.3.6
 fi
 vpu_probe=
 vdec=
 vdp=
 aiao=
+tbx2_media=
 board_override=
 kernel_config_seed=
 btprobe=
@@ -38,6 +39,7 @@ case "$variant" in
     tbx2-2g-hdmi-btprobe) base_variant=all-2g-hdmi; board_override=hi3798mv320-tbx2-2-arm64-2g; btprobe=y ;;
     tbx2-2g-hdmi-recovery) base_variant=all-2g-hdmi; board_override=hi3798mv320-tbx2-2-arm64-2g; recovery=y ;;
     tbx2-2g-hdmi-auto) base_variant=all-2g-hdmi; board_override=hi3798mv320-tbx2-2-arm64-2g; recovery=y; auto_recovery=y ;;
+    tbx2-2g-media) base_variant=all-2g-hdmi-media; board_override=hi3798mv320-tbx2-2-arm64-2g; vdec=y; vdp=y; aiao=y; tbx2_media=y ;;
     7.3.5-vpu-probe) base_variant=all-2g-hdmi-bt-dvfs; vpu_probe=y ;;
     7.3.5-vdec) base_variant=all-2g-hdmi-bt-dvfs; vdec=y ;;
     7.3.5-vdp|7.3.6-vdp) base_variant=all-2g-hdmi-bt-dvfs; vdec=y; vdp=y ;;
@@ -72,7 +74,7 @@ dvfs=
 usb_root=
 case "$base_variant" in
     core) ;;
-    all-2g|all-2g-hdmi|all-2g-hdmi-wifi-probe|all-2g-hdmi-bt|all-2g-hdmi-bt-emmc-hs400|all-2g-hdmi-bt-dvfs|armbian-usb)
+    all-2g|all-2g-hdmi|all-2g-hdmi-media|all-2g-hdmi-wifi-probe|all-2g-hdmi-bt|all-2g-hdmi-bt-emmc-hs400|all-2g-hdmi-bt-dvfs|armbian-usb)
         variant_key="ARCH_HISI USB_XHCI_HI3798MV320 MMC_SDHCI_HI3798MV320 HIX5HD2_GMAC DRM_LIMA COMMON_CLK_HI3798MV320_RESET"
         bbout="$root/out/busybox-arm64-all-2g"
         board=hi3798mv320-fiberhome-hg680kd-arm64-all-2g
@@ -203,8 +205,10 @@ if [[ $vpu_probe || $vdec ]]; then
     apply_board_patch "$inputs/0010-SOC-hisilicon-add-Hi3798MV320-VPU-probe.patch"
     install -m644 "$inputs/hi3798mv320-vpu-probe.c" "$inputs/hi3798mv320-vdh.h" \
         "$linux/drivers/soc/hisilicon/"
-    board=hi3798mv320-fiberhome-hg680kd-arm64-vpu-probe
-    install -m644 "$inputs/$board.dts" "$linux/arch/arm64/boot/dts/hisilicon/"
+    if [[ -z $tbx2_media ]]; then
+        board=hi3798mv320-fiberhome-hg680kd-arm64-vpu-probe
+        install -m644 "$inputs/$board.dts" "$linux/arch/arm64/boot/dts/hisilicon/"
+    fi
 fi
 if [[ $vpu_probe ]]; then
     variant_key+=" HI3798MV320_VPU_PROBE"
@@ -216,8 +220,10 @@ if [[ $vdec ]]; then
     install -m644 "$inputs/hi3798mv320-vdec.c" "$linux/drivers/media/platform/hi3798mv320-vdec-core.c"
     install -m644 "$inputs/hi3798mv320-vdec-neon.S" "$inputs/hi3798mv320-vdec-cabac.h" \
         "$inputs/hi3798mv320-vdh.h" "$inputs/hi3798mv320-tiled.h" "$linux/drivers/media/platform/"
-    board=hi3798mv320-fiberhome-hg680kd-arm64-vdec
-    install -m644 "$inputs/$board.dts" "$linux/arch/arm64/boot/dts/hisilicon/"
+    if [[ -z $tbx2_media ]]; then
+        board=hi3798mv320-fiberhome-hg680kd-arm64-vdec
+        install -m644 "$inputs/$board.dts" "$linux/arch/arm64/boot/dts/hisilicon/"
+    fi
 fi
 if [[ $vdp ]]; then
     variant_key+=" DRM_HI3798MV320_VDP DRM_GEM_DMA_HELPER"
@@ -226,14 +232,22 @@ if [[ $vdp ]]; then
     fi
     apply_board_patch "$inputs/0021-drm-hi3798mv320-native-hdmi.patch"
     install -m644 "$inputs"/hi3798mv320-{vdp.c,hdmi.c,hdmi.h,tiled.h} "$linux/drivers/gpu/drm/"
-    board=hi3798mv320-fiberhome-hg680kd-arm64-vdp
-    install -m644 "$inputs/$board.dts" "$linux/arch/arm64/boot/dts/hisilicon/"
+    if [[ -z $tbx2_media ]]; then
+        board=hi3798mv320-fiberhome-hg680kd-arm64-vdp
+        install -m644 "$inputs/$board.dts" "$linux/arch/arm64/boot/dts/hisilicon/"
+    fi
 fi
 if [[ $aiao ]]; then
     variant_key+=" SOUND SND SND_PCM SND_HI3798MV320_AIAO"
     apply_board_patch "$inputs/0015-ALSA-add-Hi3798MV320-AIAO.patch"
     install -m644 "$inputs/hi3798mv320-aiao.c" "$linux/sound/drivers/"
-    board=hi3798mv320-fiberhome-hg680kd-arm64-aiao
+    if [[ -z $tbx2_media ]]; then
+        board=hi3798mv320-fiberhome-hg680kd-arm64-aiao
+        install -m644 "$inputs/$board.dts" "$linux/arch/arm64/boot/dts/hisilicon/"
+    fi
+fi
+if [[ $tbx2_media ]]; then
+    board=hi3798mv320-tbx2-2-arm64-2g-media
     install -m644 "$inputs/$board.dts" "$linux/arch/arm64/boot/dts/hisilicon/"
 fi
 if ! grep -Fq " $board.dtb" "$linux/arch/arm64/boot/dts/hisilicon/Makefile"; then
@@ -476,6 +490,9 @@ if [[ $base_variant != core ]]; then
             fi
             if [[ $recovery ]]; then
                 cat "$inputs/arm64-tbx2-2g-recovery.config" >>"$config"
+            fi
+            if [[ $tbx2_media ]]; then
+                cat "$inputs/arm64-tbx2-2g-media.config" >>"$config"
             fi
         fi
     else
