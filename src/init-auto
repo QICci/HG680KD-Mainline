@@ -43,10 +43,10 @@ start_recovery() {
     echo "        recovery partition LBA 4096 len 40960; misc LBA 352256 len 40960."
     echo "  Do NOT write LBA 0 (stock bootloader)."
     echo "---"
-    if [ -x /bin/recovery-web ]; then
-        /bin/recovery-web >/dev/null 2>&1 &
-        echo "WEB UI: http://192.168.1.222/ (dashboard)"
-    fi
+    # No test/[/-x applet is linked into this minimal initramfs; launch
+    # unconditionally and let an absent binary fail harmlessly.
+    /bin/recovery-web >/dev/null 2>&1 &
+    echo "WEB UI: http://192.168.1.222/ (dashboard)"
     /bin/recovery-shell -p 23 &
     setsid cttyhack sh < /dev/ttyAMA0 > /dev/ttyAMA0 2>&1 &
     while :; do

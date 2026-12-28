@@ -80,6 +80,27 @@ jobs:
           sudo chroot rootfs /bin/bash -c 'apt-get clean; rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb /tmp/*'
           sudo rm -f rootfs/etc/machine-id
 
+      - name: Bake TBX2-2 runtime scripts and services
+        run: |
+          set -euo pipefail
+          sudo cp -a src/rootfs-overlay/. rootfs/
+          sudo chmod 0755 rootfs/usr/local/bin/tbx2-busybox \
+            rootfs/usr/local/sbin/usb-automount.sh \
+            rootfs/usr/local/sbin/tbx2-gpio-watch \
+            rootfs/usr/local/sbin/enter-recovery \
+            rootfs/usr/sbin/resize_ext4
+          sudo ln -sf tbx2-busybox rootfs/usr/local/bin/devmem
+          sudo chmod 0644 rootfs/etc/systemd/system/*.service \
+            rootfs/etc/udev/rules.d/99-usb-automount.rules
+          sudo mkdir -p rootfs/etc/systemd/system/multi-user.target.wants \
+            rootfs/mnt/usb rootfs/var/log
+          sudo ln -sf ../tbx2-gpio-watch.service \
+            rootfs/etc/systemd/system/multi-user.target.wants/tbx2-gpio-watch.service
+          sudo ln -sf ../tbx2-rootfs-resize.service \
+            rootfs/etc/systemd/system/multi-user.target.wants/tbx2-rootfs-resize.service
+          sudo chown root:root rootfs/mnt/usb rootfs/var/log
+          sudo chmod 0755 rootfs/mnt/usb rootfs/var/log
+
       - name: Create ext4 root filesystem image
         run: |
           set -euo pipefail

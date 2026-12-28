@@ -56,10 +56,8 @@ echo "---"
 # /dev/ptyXX lookup fails on this minimal kernel).
 /bin/recovery-shell -p 23 &
 
-# Tiny HTTP dashboard on port 80.
-if [ -x /bin/recovery-web ]; then
-    /bin/recovery-web >/dev/null 2>&1 &
-fi
+# Tiny HTTP dashboard on port 80 (no test/[/-x applet linked into initramfs).
+/bin/recovery-web >/dev/null 2>&1 &
 
 # Also give a shell on the serial console (ttyAMA0).
 setsid cttyhack sh < /dev/ttyAMA0 > /dev/ttyAMA0 2>&1 &

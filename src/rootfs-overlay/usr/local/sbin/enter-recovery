@@ -1,0 +1,18 @@
+#!/bin/sh
+# Write the BCB boot-recovery marker into the first sector of misc (LBA 352256)
+# and reboot. The auto kernel/initramfs then enters network recovery; recovery
+# clears the marker before returning to Debian.
+set -e
+if [ "$(id -u)" != "0" ]; then
+    echo "enter-recovery: must be run as root" >&2
+    exit 1
+fi
+tmp="$(mktemp /tmp/tbx2-misc.XXXXXX)"
+trap 'rm -f "$tmp"' EXIT
+dd if=/dev/zero of="$tmp" bs=512 count=1 2>/dev/null
+printf 'boot-recovery' | dd of="$tmp" bs=1 conv=notrunc 2>/dev/null
+dd if="$tmp" of=/dev/mmcblk0 bs=512 seek=352256 count=1 conv=fsync 2>/dev/null
+sync
+echo "misc boot-recovery marker written; rebooting into network recovery..."
+sleep 1
+reboot -f

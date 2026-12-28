@@ -1,0 +1,13 @@
+#!/bin/sh
+# Read-only GPIO bank watcher for finding the TBX2-2 black button GPIO.
+log=/var/log/gpio_watch.log
+echo "WATCH_START $(date +%s)" >> "$log"
+prev=""
+while :; do
+  line="$(/usr/local/bin/devmem 0xf8b203fc 32) $(/usr/local/bin/devmem 0xf8b213fc 32) $(/usr/local/bin/devmem 0xf8b223fc 32) $(/usr/local/bin/devmem 0xf8b233fc 32) $(/usr/local/bin/devmem 0xf8b243fc 32) $(/usr/local/bin/devmem 0xf80043fc 32) $(/usr/local/bin/devmem 0xf8b263fc 32) $(/usr/local/bin/devmem 0xf8b273fc 32) $(/usr/local/bin/devmem 0xf8b283fc 32)"
+  if [ "$line" != "$prev" ]; then
+    echo "$(date +%s)  $line" >> "$log"
+    prev="$line"
+  fi
+  sleep 0.4
+done

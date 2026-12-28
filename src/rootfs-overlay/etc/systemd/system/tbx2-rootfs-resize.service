@@ -1,0 +1,13 @@
+[Unit]
+Description=Grow TBX2-2 root ext4 filesystem to the loop device end
+After=local-fs.target
+Before=ssh.service systemd-networkd.service
+ConditionPathExists=/usr/sbin/resize_ext4
+
+[Service]
+Type=oneshot
+ExecStart=-/usr/sbin/resize_ext4 /
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=TBX2-2 read-only GPIO button watcher
+After=local-fs.target
+[Service]
+Type=simple
+ExecStart=/bin/sh /usr/local/sbin/tbx2-gpio-watch
+Restart=always
+RestartSec=2
+[Install]
+WantedBy=multi-user.target
