@@ -24,6 +24,7 @@
 
 - `src/recovery-web.c` 在公共固件构建时带 `-DTBX2_ROOTFS_ONLY`：仅提供上传/烧录 rootfs 相关接口，不暴露会覆盖 `recovery` 分区内核的口子；启动参数支持 `-p <port>`。
 - `src/init-recovery` 在恢复路径中启动 `/bin/recovery-web`（默认 80 端口）。
+- 恢复页面为工具风格控制台：每 700 ms 做一次双向握手心跳，显示 RTT 与时钟偏移；连续 2 次失败才显示离线提示，恢复后自动重连。设备时钟从 1970 起算（无 RTC/NTP）时显示“设备时钟未校准”，不再给出无意义的偏移值。
 - 正常路径启动的 `/bin/tbx2-screen-web` 提供实时画面、`/snapshot.jpg`、`/stream.mjpeg` 回放等页面 API。
 
 ## 3. 构建
