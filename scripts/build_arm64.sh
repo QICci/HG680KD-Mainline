@@ -39,7 +39,7 @@ case "$variant" in
     tbx2-2g-hdmi-btprobe) base_variant=all-2g-hdmi; board_override=hi3798mv320-tbx2-2-arm64-2g; btprobe=y ;;
     tbx2-2g-hdmi-recovery) base_variant=all-2g-hdmi; board_override=hi3798mv320-tbx2-2-arm64-2g; recovery=y ;;
     tbx2-2g-hdmi-auto) base_variant=all-2g-hdmi; board_override=hi3798mv320-tbx2-2-arm64-2g; recovery=y; auto_recovery=y ;;
-    tbx2-2g-media) base_variant=all-2g-hdmi-media; board_override=hi3798mv320-tbx2-2-arm64-2g; vdec=y; vdp=y; aiao=y; tbx2_media=y ;;
+    tbx2-2g-media) base_variant=all-2g-hdmi-media; board_override=hi3798mv320-tbx2-2-arm64-2g; vdec=y; vdp=y; aiao=y; tbx2_media=y; recovery=y; auto_recovery=y ;;
     7.3.5-vpu-probe) base_variant=all-2g-hdmi-bt-dvfs; vpu_probe=y ;;
     7.3.5-vdec) base_variant=all-2g-hdmi-bt-dvfs; vdec=y ;;
     7.3.5-vdp|7.3.6-vdp) base_variant=all-2g-hdmi-bt-dvfs; vdec=y; vdp=y ;;
@@ -410,6 +410,9 @@ if [[ $recovery ]]; then
     "$sysroot/bin/musl-gcc" -O2 -static -Wall -Wextra \
         -o "$out/recovery-shell" "$inputs/recovery-tcp-shell.c"
     printf 'file /bin/recovery-shell %s/recovery-shell 0755 0 0\n' "$out" >>"$list"
+    "$sysroot/bin/musl-gcc" -O2 -static -Wall -Wextra \
+        -o "$out/recovery-web" "$inputs/recovery-web.c"
+    printf 'file /bin/recovery-web %s/recovery-web 0755 0 0\n' "$out" >>"$list"
 fi
 if [[ $bt ]]; then
     "$sysroot/bin/musl-gcc" -O2 -static -Wall -Wextra \
