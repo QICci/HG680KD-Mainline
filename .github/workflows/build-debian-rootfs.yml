@@ -88,6 +88,7 @@ jobs:
             rootfs/usr/local/bin/tbx2-hwtest \
             rootfs/usr/local/sbin/usb-automount.sh \
             rootfs/usr/local/sbin/tbx2-gpio-watch \
+            rootfs/usr/local/sbin/tbx2-boot-selfcheck \
             rootfs/usr/local/sbin/enter-recovery \
             rootfs/usr/sbin/resize_ext4
           sudo ln -sf tbx2-busybox rootfs/usr/local/bin/devmem
@@ -99,6 +100,8 @@ jobs:
             rootfs/etc/systemd/system/multi-user.target.wants/tbx2-gpio-watch.service
           sudo ln -sf ../tbx2-rootfs-resize.service \
             rootfs/etc/systemd/system/multi-user.target.wants/tbx2-rootfs-resize.service
+          sudo ln -sf ../tbx2-boot-selfcheck.service \
+            rootfs/etc/systemd/system/multi-user.target.wants/tbx2-boot-selfcheck.service
           sudo chown root:root rootfs/mnt/usb rootfs/var/log
           sudo chmod 0755 rootfs/mnt/usb rootfs/var/log
 

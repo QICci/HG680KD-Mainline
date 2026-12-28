@@ -1,0 +1,18 @@
+[Unit]
+Description=TBX2-2 console boot self-check animation
+After=local-fs.target systemd-udev-trigger.service tbx2-rootfs-resize.service
+Before=getty@tty1.service
+ConditionPathExists=/dev/tty1
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /usr/local/sbin/tbx2-boot-selfcheck
+StandardInput=tty1
+StandardOutput=tty1
+StandardError=tty1
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+
+[Install]
+WantedBy=multi-user.target
