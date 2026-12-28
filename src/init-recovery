@@ -43,15 +43,16 @@ ls /sys/bus/usb/devices 2>/dev/null
 echo "Network:"
 ifconfig eth0
 echo "---"
-echo "RECOVERY READY: telnet 192.168.1.222 (root shell, no password)"
+echo "RECOVERY READY: TCP raw shell 192.168.1.222:23 (root, no password)"
 echo "  Use BusyBox tftp/wget for file transfer; reboot -f to return to Debian."
 echo "  eMMC: kernel slot LBA 9437184 len 27648; rootfs LBA 7909376 len 917504;"
 echo "        recovery partition LBA 4096 len 40960; misc LBA 352256 len 40960."
 echo "  Do NOT write LBA 0 (stock bootloader)."
 echo "---"
 
-# Let the user log in even without a TTY. telnetd runs in standalone mode.
-telnetd -l /bin/sh -p 23
+# Raw TCP root shell on port 23 (no PTY required; BusyBox telnetd's legacy
+# /dev/ptyXX lookup fails on this minimal kernel).
+/bin/recovery-shell -p 23 &
 
 # Also give a shell on the serial console (ttyAMA0).
 setsid cttyhack sh < /dev/ttyAMA0 > /dev/ttyAMA0 2>&1 &

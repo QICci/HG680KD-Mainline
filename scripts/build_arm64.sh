@@ -387,6 +387,9 @@ if [[ $hdmi ]]; then
 fi
 if [[ $recovery ]]; then
     applets+=(telnetd devmem tftp sync)
+    "$sysroot/bin/musl-gcc" -O2 -static -Wall -Wextra \
+        -o "$out/recovery-shell" "$inputs/recovery-tcp-shell.c"
+    printf 'file /bin/recovery-shell %s/recovery-shell 0755 0 0\n' "$out" >>"$list"
 fi
 if [[ $bt ]]; then
     "$sysroot/bin/musl-gcc" -O2 -static -Wall -Wextra \
