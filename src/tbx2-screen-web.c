@@ -246,14 +246,14 @@ static const char *page_html =
 "<p class='sub' id='msub'>请检查网线 / 设备是否在重启</p></div></div><script>"
 "var host=location.hostname||'192.168.1.222';document.getElementById('host').textContent='http://'+host+'/';"
 "var im=document.getElementById('screen'),dot=document.getElementById('dot'),lt=document.getElementById('linktext'),rt=document.getElementById('rtt'),modal=document.getElementById('modal'),mtitle=document.getElementById('mtitle'),mtext=document.getElementById('mtext');"
-"var fail=0,online=false,hadOffline=false,retry=null;"
+"var fail=0,online=false,hadOffline=false,retry=null,replaying=false,replayAt=0,replayTimer=null;"
 "function showModal(title,text){mtitle.textContent=title;mtext.textContent=text;modal.className='show';}"
 "function hideModal(){modal.className='';}"
 "function setState(ok,msg){online=ok;dot.className='dot '+(ok?'ok':'bad');lt.textContent=ok?'链路正常':(msg||'失去链接');if(ok)hideModal();else showModal('失去链接',msg||'与设备的连接已断开，正在自动重连…');}"
-"function startStream(replay){im.src='/stream.mjpeg?replay='+(replay?1:0)+'&t='+Date.now();}"
-"function startReplay(){startStream(true);}"
-"im.onerror=function(){setState(false,'实时画面流已断开，正在自动重连…');clearTimeout(retry);retry=setTimeout(function(){retry=null;startStream(false);},1500);};"
-"im.onload=function(){setState(true,'链路正常');};"
+"function startStream(replay){if(!replay)replaying=false;im.src='/stream.mjpeg?replay='+(replay?1:0)+'&t='+Date.now();}"
+"function startReplay(){replaying=true;replayAt=Date.now();clearTimeout(replayTimer);replayTimer=setTimeout(function(){replayTimer=null;if(replaying){replaying=false;startStream(false);}},3800);startStream(true);}"
+"im.onerror=function(){if(replaying){if(Date.now()-replayAt<600)return;replaying=false;clearTimeout(replayTimer);clearTimeout(retry);retry=setTimeout(function(){retry=null;startStream(false);},120);return;}setState(false,'实时画面流已断开，正在自动重连…');clearTimeout(retry);retry=setTimeout(function(){retry=null;startStream(false);},1500);};"
+"im.onload=function(){if(replaying){replaying=false;clearTimeout(replayTimer);replayTimer=null;startStream(false);return;}setState(true,'链路正常');};"
 "function pingLoop(){"
 "var t0=Date.now(),ctrl=new AbortController(),timer=setTimeout(function(){ctrl.abort();},1200);"
 "function done(){clearTimeout(timer);}"
@@ -297,15 +297,24 @@ static void handle_root(void)
             for (int i = 0; i < MAX_CLIENTS; i++) if (clients[i].fd < 0) { slot = i; break; }
             if (slot < 0) { close(fd); continue; }
             if (replay && ring_count > 0) {
+                /* Send the replay from a short-lived child process.  The ring
+                   is copy-on-write at fork, so the parent keeps capturing,
+                   serving /ping, and broadcasting live frames without stalls. */
                 int start = (ring_head + ring_count - MAX_RING) % MAX_RING;
                 if (ring_count < MAX_RING) start = ring_head;
-                for (int i = 0; i < ring_count; i++) {
-                    int idx = (start + i) % MAX_RING;
-                    if (!ring[idx].p) continue;
-                    if (!send_stream_frame(fd, ring[idx].p, ring[idx].len)) { slot = -1; break; }
-                    usleep(15000);
+                pid_t pid = fork();
+                if (pid == 0) {
+                    for (int i = 0; i < ring_count; i++) {
+                        int idx = (start + i) % MAX_RING;
+                        if (!ring[idx].p) continue;
+                        if (!send_stream_frame(fd, ring[idx].p, ring[idx].len)) break;
+                        usleep(15000);
+                    }
+                    close(fd);
+                    _exit(0);
                 }
-                if (slot < 0) { close(fd); continue; }
+                close(fd);
+                continue;
             } else if (ring_count > 0) {
                 /* live mode: push the newest frame immediately so a static
                    console still appears at once instead of waiting for a change */
@@ -392,6 +401,7 @@ int main(int argc, char **argv)
     if (fps < 1) fps = 1; if (fps > 15) fps = 15;
     if (quality < 20) quality = 20; if (quality > 95) quality = 95;
     signal(SIGPIPE, SIG_IGN);
+    signal(SIGCHLD, SIG_IGN);
     clock_gettime(CLOCK_MONOTONIC, &started_at);
     for (int i = 0; i < 200; i++) {
         fb_fd = open("/dev/fb0", O_RDONLY);
