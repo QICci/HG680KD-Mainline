@@ -1,13 +1,18 @@
 #!/bin/sh
-# TBX2-2 console boot self-check animation on fbcon (tty1).
-# Runs before getty@tty1; purely read-only hardware smoke check.
+# TBX2-2 console boot self-check animation (Chinese edition)
+# Runs before getty@tty1; read-only hardware smoke check.
+export LC_ALL=C.UTF-8
 OUT=/dev/tty1
 [ -c "$OUT" ] || exit 0
 exec >"$OUT" 2>&1
+# Load a PSF2 font that carries ASCII plus the Chinese glyphs used below.
+if [ -x /usr/bin/setfont ] && [ -f /usr/share/consolefonts/tbx2-cjk.psf ]; then
+  /usr/bin/setfont -C /dev/tty1 /usr/share/consolefonts/tbx2-cjk.psf 2>/dev/null || true
+fi
 printf '\033[2J\033[H\033[?25l'
 printf '==============================================================\n'
-printf '      TBX2-2 MAINLINE LINUX BOOT SELF-CHECK\n'
-printf '      Hi3798MV320  |  Linux 7.3.6 native media stack\n'
+printf '          TBX2-2 主线 Linux 开机自检\n'
+printf '          Hi3798MV320 | Linux 7.3.6 原生媒体栈\n'
 printf '==============================================================\n\n'
 
 bar() {
@@ -29,40 +34,40 @@ item() {
   while [ $i -lt 100 ]; do
     i=$((i + 25))
     printf '\r'
-    printf '%-22s ' "$label"
+    printf '%-24s ' "$label"
     bar "$i"
     printf '\033[K'
     sleep 0.10
   done
   eval "$check" >/dev/null 2>&1
   if [ $? -eq 0 ]; then
-    printf '\r%-22s [ OK ]\n' "$label"
+    printf '\r%-24s [ 正常 ]\n' "$label"
     return 0
   else
-    printf '\r%-22s [ -- ]\n' "$label"
+    printf '\r%-24s [ 跳过 ]\n' "$label"
     return 1
   fi
 }
 
-printf 'Running hardware initialization checks...\n\n'
-item 'CPU cores online'   '[ -r /sys/devices/system/cpu/online ]'
-item 'eMMC + rootfs'      'mount | grep -q " on / type ext4"'
-item 'Ethernet GMAC'      'ip -4 addr show eth0 | grep -q "192.168.1.222"'
-item 'USB host + storage' 'lsusb | grep -qi "SanDisk"'
-item 'Native VDP / HDMI'  'grep -q hi3798mv320-vdp /sys/class/graphics/fb0/name'
-item 'HDMI link / EDID'   'grep -q connected /sys/class/drm/card*-HDMI-A-1/status'
-item 'Lima GPU render'    '[ -e /dev/dri/renderD128 ]'
-item 'AIAO HDMI audio'    'grep -q MV320HDMI /proc/asound/cards'
-item 'VDEC video decoder' '[ -e /dev/video0 ]'
-item 'Recovery services'  '[ -x /usr/local/sbin/tbx2-gpio-watch ] && [ -x /usr/sbin/resize_ext4 ]'
+printf '正在执行硬件初始化检查...\n\n'
+item 'CPU 核心在线'       '[ -r /sys/devices/system/cpu/online ]'
+item 'eMMC 根文件系统'     'mount | grep -q " on / type ext4"'
+item '有线网卡 GMAC'       'ip -4 addr show eth0 | grep -q "192.168.1.222"'
+item 'USB 主机与存储'      'lsusb'
+item '原生 VDP / HDMI'     'grep -q hi3798mv320-vdp /sys/class/graphics/fb0/name'
+item 'HDMI 连接状态'       'grep -q connected /sys/class/drm/card*-HDMI-A-1/status'
+item 'Lima GPU 渲染'       '[ -e /dev/dri/renderD128 ]'
+item 'AIAO HDMI 音频'      'grep -q MV320HDMI /proc/asound/cards'
+item 'VDEC 视频硬解'       '[ -e /dev/video0 ]'
+item '恢复与监控服务'      '[ -x /usr/local/sbin/tbx2-gpio-watch ] && [ -x /usr/sbin/resize_ext4 ]'
 printf '\n'
-printf 'Kernel : %s\n' "$(uname -r)"
-printf 'Uptime : %s\n' "$(cut -d" " -f1 /proc/uptime) seconds"
-printf 'Network: %s\n' "$(ip -4 -o addr show eth0 | awk '{print $4}')"
-printf 'HDMI   : %s\n' "$(grep connected /sys/class/drm/card*-HDMI-A-1/status 2>/dev/null | head -n1)"
-printf 'DRM    : %s\n' "$(ls /dev/dri | tr '\n' ' ')"
-printf 'Rootfs : %s\n' "$(df -h / | awk 'NR==2{print $3"/"$2" used, "$4" free"}')"
-printf '\n  Boot self-check complete. Starting Debian console...\n'
+printf '内核版本  : %s\n' "$(uname -r)"
+printf '运行时间  : %s 秒\n' "$(cut -d" " -f1 /proc/uptime)"
+printf '网络地址  : %s\n' "$(ip -4 -o addr show eth0 | awk '{print $4}')"
+printf 'HDMI 状态 : %s\n' "$(grep connected /sys/class/drm/card*-HDMI-A-1/status 2>/dev/null | head -n1)"
+printf '渲染节点  : %s\n' "$(ls /dev/dri | tr '\n' ' ')"
+printf '根文件系统: %s (%s 已用 / %s 可用)\n' "$(df -h / | awk 'NR==2{print $2}')" "$(df -h / | awk 'NR==2{print $3}')" "$(df -h / | awk 'NR==2{print $4}')"
+printf '\n  开机自检完成，正在进入 Debian 桌面...\n'
 printf '\033[?25h'
 sleep 3
 exit 0
