@@ -153,8 +153,8 @@ static void handle_client(int c) {
         snprintf(kern_e, sizeof(kern_e), "%s %s", u.release, u.machine);
         long sectors = read_long("/sys/block/mmcblk0/size", 0);
         long ro = read_long("/sys/block/mmcblk0/ro", -1);
-        long mt = meminfo_kb("MemTotal:");
-        long ma = meminfo_kb("MemAvailable:");
+        long mt = meminfo_kb("MemTotal");
+        long ma = meminfo_kb("MemAvailable");
         char json[1536];
         int j = snprintf(json, sizeof(json),
             "{\"mode\":\"recovery\",\"hostname\":\"%s\",\"kernel\":\"%s\",\"ip\":\"192.168.1.222\","
