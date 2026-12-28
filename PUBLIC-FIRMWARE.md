@@ -1,0 +1,82 @@
+# TBX2 公共固件与可替换 rootfs
+
+本页记录 `tbx2-2g-media` 变体如何成为“底层公共固件 + 可替换系统”：公共固件独占 20 MiB `recovery` 分区，负责内核、驱动、屏幕镜像网页与启动流程；Debian/其他系统只作为 `userdata` 起始处的可替换 ext4 rootfs，不需要重新打包进 initramfs。
+
+## 1. 分区与启动流程
+
+| 区域 | 位置 | 内容 |
+| --- | --- | --- |
+| U-Boot 环境 | eMMC | `bootcmd`、`legacy_bootcmd` |
+| `recovery` 分区 | LBA 4096，40960 扇区（20 MiB） | `uImage`（shim + DTB + Image + initramfs），尾部 0 填充 |
+| `userdata` 起始处 | eMMC 字节偏移 `4049600512` | 可替换 ext4 rootfs，由公共 initramfs 通过 loop0 挂载 |
+
+启动顺序：
+
+1. U-Boot 读取 DTB 与 `uImage`，打印 `Autobooting in 2 seconds` 后执行 `bootm 0x1fdffc0`。
+2. 公共 initramfs 的 `/init`（`src/init-auto`）启动 `/bin/tbx2-screen-web -p 80 -f 10 -q 60`，因此屏幕镜像服务不依赖 rootfs，`switch_root` 后继续监听 80 端口。
+3. 检测恢复按键/`misc` 的 `boot-recovery` 标志：命中则启动无界面恢复路径。
+4. 正常路径：`losetup -o 4049600512 /dev/loop0 /dev/mmcblk0` → `mount -t ext4 -o rw /dev/loop0 /newroot` → 挂载 proc/sys/dev → `switch_root /newroot /sbin/init`。
+5. rootfs 不存在或挂载失败：`start_recovery fallback`，保持 HDMI 镜像在线，等待上传/修复 rootfs。
+
+`src/init-auto` 只使用 BusyBox 中确实存在的小程序（包括 `test`，不再依赖 `[`），避免旧版构建中 `[: applet not found` 的报错。
+
+## 2. 公共固件中的 recovery-web
+
+- `src/recovery-web.c` 在公共固件构建时带 `-DTBX2_ROOTFS_ONLY`：仅提供上传/烧录 rootfs 相关接口，不暴露会覆盖 `recovery` 分区内核的口子；启动参数支持 `-p <port>`。
+- `src/init-recovery` 在恢复路径中启动 `/bin/recovery-web`（默认 80 端口）。
+- 正常路径启动的 `/bin/tbx2-screen-web` 提供实时画面、`/snapshot.jpg`、`/stream.mjpeg` 回放等页面 API。
+
+## 3. 构建
+
+```bash
+bash scripts/build_arm64.sh tbx2-2g-media
+```
+
+GitHub Actions 的 `build-minimal.yml` 同样支持 `TARGET_VARIANT=tbx2-2g-media`，产物中打包 `release-arm64-tbx2-2g-media/` 与 `initramfs-i...` 等文件；脚本会打包 `uImage` 并检查 `uImage` 不超过 18 MiB 读取窗口和 20 MiB 分区容量。输出目录内 `uImage` 需由 `pack_recovery.py` 零填充扩展为 20 MiB 的 `recovery-public.img` 后才能写入分区。
+
+## 4. 刷写 `recovery` 分区
+
+在设备已启动 Linux（任意 rootfs）、以太网连通且 SSH 可用时，把公共固件写入正在被加载的 `recovery` 分区是安全的（当前内核和 initramfs 已在内存中）。**只写 LBA 4096 起的 40960 扇区（20 MiB）**，不要写 U-Boot 或 `userdata`：
+
+```bash
+python tools/flash_public.py --host root@<device-ip> --image recovery-public.img \
+  --key tbx2_inspect/ssh/tbx2_ed25519
+```
+
+（`flash_public.py` 会先读回校验；刷写完成后串口 `reboot -f` 即可从新 `recovery` 启动。）
+
+## 5. U-Boot 启动项第一次切换与回退
+
+切换前先通过串口在 U-Boot `fastboot#` 用 `saveenv` 持久化。原厂/旧环境保存在环境里的是：
+
+```
+bootcmd=run fephy_init; mmc read 0 0x8020000 0x10000 0x1000; mmc read 0 0x1fdffc0 0x1C00000 0x9000; bootm 0x1fdffc0
+```
+
+旧内核 uImage 大于 18 MiB，需要从 `0x1C00000` 个块读取；公共固件小于 18 MiB（本次约 15.1 MB），只需要 `0x9000` 块，因此 bootcmd 切到公共固件：
+
+```
+bootcmd=run fephy_init; mmc read 0 0x8020000 0x10000 0x1000; mmc read 0 0x1fdffc0 0x1000 0x9000; bootm 0x1fdffc0
+```
+
+同时保留旧启动项作为回退：
+
+```
+legacy_bootcmd=run fephy_init; mmc read 0 0x8020000 0x10000 0x1000; mmc read 0 0x1fdffc0 0x1C00000 0x9000; bootm 0x1fdffc0
+```
+
+回退步骤：串口在 U-Boot 自动启动前按 `Ctrl+C` 进入 `fastboot#`，执行 `run legacy_bootcmd` 启动旧 `boot` 分区内核；或在 Linux 中 `fw_setenv`（环境中 `saveenv` 已验证可用）。切换后冷启动日志应出现 `Net: gmac0`、`Autobooting in 2 seconds`、`Data Size: 15081480 Bytes`、`HG680KD AARCH64 PUBLIC FIRMWARE`、`Replaceable rootfs mounted; switching root`。
+
+## 6. 已知硬件/实验网络说明
+
+- 公共固件内核使用主线 GMAC 驱动 `f9840000.ethernet`。网线直连电脑时 link up 为 `100Mbps/Full`，但 systemd-networkd 在没有对端/没有 DHCP 时可能不启用 eth0；这是链路层/网络配置行为，不是驱动回归。
+- 现场 PC 以太网口无管理员权限设置静态 IP 时保持 `169.254.x.x/16` 自动私有地址；可在设备串口临时执行 `ip addr add 169.254.102.83/16 dev eth0`（重启后失效），即可经 `169.254.102.83` SSH/HTTP 访问。默认配置中的 `192.168.1.222/24` 仍保留。
+- 默认 rootfs 的 Debian 系统在 `userdata` 起始处的 ext4 镜像，替换 rootfs 时无需改动 `recovery` 分区公共固件。
+
+## 7. 验收记录
+
+- 旧 `recovery` 镜像（`Data Size: 15081480`）实机验证过：公共内核/initramfs 启动、`switch_root`、局域网 192.168.1.222 与直连 169.254.102.83 的 SSH/HTTP、`/ping` `/status` `/snapshot.jpg` 实时画面、`/stream.mjpeg?replay=0` 与 `?replay=1` 启动过程回放（118 帧）均正常；`legacy_bootcmd` 回退旧内核（`Data Size: 17506312`）启动正常，之后自动回到公共固件。
+- 修复 BusyBox `[` 缺失后的公共固件由 CI run `52343401227`（提交 `2ced93d`）构建成功：`uImage` 15081544 字节，SHA-256 `064f3307df8b6d64f01ecc2a49138dd45506037f4ba1ff0da73283fbd6de7ea6`；`pack_recovery.py` 生成的 20 MiB `recovery-public.img` SHA-256 `e059cfe22d137385fa1cf698199bbd397baca8f9f33c1ca18e8ffbd5246037dd`，写入 LBA 4096 起 40960 扇区并经设备回读哈希一致。
+- 刷写后冷启动串口日志（`tbx2_inspect/checks/coldboot-fixed-20261229.bin`）：`Net: gmac0` → `Autobooting in 2 seconds` → `Legacy Image at 01fdffc0` → `Data Size: 15081480` → `HG680KD AARCH64 PUBLIC FIRMWARE` → `Replaceable rootfs mounted; switching root` → Debian 12 login；**`applet not found` 计数为 0**，`eth0 Link is Up - 100Mbps/Full`（约 10.98 s）。
+- 最终验收（`tbx2_inspect/checks/verify-fixed-public.json`）：SSH（`root@169.254.102.83`）正常，root 挂载为 `/dev/loop0 ext4 rw,noatime`（offset 4049600512，backing `/dev/mmcblk0`），PID 1 为 `/sbin/init`，systemd `running`；`/bin/tbx2-screen-web -p 80 -f 10 -q 60`（PID 105）监听 80 端口且经 `switch_root` 存活。HTTP `/ping`、`/status`（1920x1080，10 fps，seq 95→114）正常；`/snapshot.jpg` 35756B，实时流 `/stream.mjpeg?replay=0` 6.2 s 收到 13 JPEG 帧（465732B），回放 `/stream.mjpeg?replay=1` 1.89 s 收到 110 JPEG 帧（6624551B）；回放首帧（`verify-fixed-public-replay-first.jpg`，207776B）确认为内核启动日志/启动过程画面，末帧（`verify-fixed-public-replay.jpg`）为 Debian login 控制台。启动过程回放与实时画面在新公共固件上均通过。
+- 说明：`tbx2-screen-web` 从 initramfs 启动后 `/proc/105/exe` 显示 `(deleted)` 是因为 `switch_root` 后原 initramfs 根被替换，属于正常现象，不影响采集、HTTP 服务与回放。设备当前运行该修复后的公共固件与可替换 Debian rootfs；U-Boot 环境保留 `legacy_bootcmd` 作为旧内核回退路径。
