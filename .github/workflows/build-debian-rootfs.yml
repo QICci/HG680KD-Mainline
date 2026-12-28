@@ -48,7 +48,7 @@ jobs:
           exit 101
           EOF
           sudo chmod +x rootfs/usr/sbin/policy-rc.d
-          sudo chroot rootfs /bin/bash -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update; apt-get install -y --no-install-recommends systemd-sysv udev openssh-server iproute2 iputils-ping ca-certificates sudo alsa-utils v4l-utils libdrm-tests ffmpeg evtest usbutils'
+          sudo chroot rootfs /bin/bash -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update; apt-get install -y --no-install-recommends systemd-sysv udev openssh-server iproute2 iputils-ping ca-certificates sudo alsa-utils v4l-utils libdrm-tests evtest usbutils'
           sudo rm -f rootfs/usr/sbin/policy-rc.d
 
       - name: Configure host, SSH, root login and network
@@ -108,6 +108,10 @@ jobs:
           size_mb=$(sudo du -sm rootfs | awk '{print $1}')
           img_mb=$((size_mb + 192))
           img_mb=$(( (img_mb + 63) / 64 * 64 ))
+          if [ "$img_mb" -gt 640 ]; then
+            echo "rootfs image ${img_mb}MiB exceeds the 640MiB safe cap (must stay below the kernel slot at LBA 0x900000)" >&2
+            exit 1
+          fi
           echo "rootfs=${size_mb}MiB image=${img_mb}MiB" | tee rootfs-info.txt
           truncate -s "${img_mb}M" debian-tbx2-rootfs.img
           sudo mkfs.ext4 -F -L tbx2root -m 1 -d rootfs debian-tbx2-rootfs.img

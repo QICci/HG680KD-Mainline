@@ -6,7 +6,7 @@ ConditionPathExists=/usr/sbin/resize_ext4
 
 [Service]
 Type=oneshot
-ExecStart=-/usr/sbin/resize_ext4 /
+ExecStart=-/usr/sbin/resize_ext4 / 190976
 RemainAfterExit=yes
 
 [Install]
