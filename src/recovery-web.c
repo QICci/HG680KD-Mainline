@@ -31,11 +31,11 @@
 #define LINUX_REBOOT_CMD_RESTART 0x01234567
 #endif
 
-#define LBA_KERNEL 9437184ULL
+#define LBA_KERNEL 29360128ULL
 #define BLOCK_SZ 512ULL
 #define KERNEL_MAX_BYTES (36864ULL * BLOCK_SZ)
 #define LBA_ROOTFS 7909376ULL
-#define ROOTFS_MAX_BYTES (700ULL * 1024ULL * 1024ULL)
+#define ROOTFS_MAX_BYTES (9ULL * 1024ULL * 1024ULL * 1024ULL)
 #define EMMC_DEV "/dev/mmcblk0"
 
 static const char PAGE[] =
@@ -68,7 +68,7 @@ static const char PAGE[] =
 "<div class='card'><div class='label'>恢复入口</div><div class='value good'>黑按钮 / misc 标记</div><div class='mono'>GPIO6_2 低电平触发</div></div>"
 "</div>"
 "<div class='panel'><div class='label'>固件上传与恢复</div>"
-			"<div class='uprow'><select id='target'><option value='kernel'>内核 uImage → LBA 0x900000（最大 18 MiB）</option><option value='rootfs'>Debian rootfs ext4 → LBA 0x78B000（最大 700 MiB）</option></select>"
+			"<div class='uprow'><select id='target'><option value='kernel'>内核 uImage → LBA 0x1C00000（最大 18 MiB）</option><option value='rootfs'>Debian rootfs ext4 → LBA 0x78B000（最大 9 GiB）</option></select>"
 "<input type='file' id='file' onchange='pick()'></div>"
 "<progress id='upbar' max='100' value='0'></progress><div class='mono' id='upinfo'>未选择文件</div>"
 "<div class='actions'><button class='primary' id='btnup' onclick='upload()'>上传并写入 eMMC</button><button onclick='reboot()'>重启验证</button></div>"
@@ -80,7 +80,7 @@ static const char PAGE[] =
 "<button class='primary' onclick='reboot()'>重启返回 Debian</button>"
 "</div><div class='msg' id='msg'></div>"
 "<ul><li>网页提供固件上传、状态展示和重启；完整 root shell 仍在 <code>192.168.1.222:23</code>（Telnet/原始 TCP）。</li>"
-"<li>正在运行的正常系统来自内核槽 LBA 0x900000；上传新内核后会先校验 CRC，再写入该槽并同步，重启后生效。</li>"
+"<li>正在运行的正常系统来自内核槽 LBA 0x1C00000；上传新内核后会先校验 CRC，再写入该槽并同步，重启后生效。</li>"
 "<li>恢复启动后会自动清除 <code>misc</code> 的 <code>boot-recovery</code> 标记；点击“重启返回 Debian”或执行 <code>reboot -f</code> 都会回到正常系统。</li>"
 "<li>原厂 bootloader 位于 LBA 0，任何恢复操作都不要覆盖它；内核槽备份在主机 <code>tbx2_inspect/recovery-auto4/kernel-slot-auto3-backup.bin</code>。</li></ul></div>"
 "<footer>TBX2-2 · Hi3798MV320 · 6.18.64 主线内核 · 本地恢复仪表盘</footer></main><script>"
@@ -277,12 +277,12 @@ static void handle_upload(int c, const char *req, const char *path) {
         if (write_at(LBA_KERNEL * BLOCK_SZ, buf, (size_t)clen) != 0) { free(buf); send_json(c, 500, "{\"ok\":false,\"message\":\"写入 eMMC 失败\"}"); return; }
         free(buf);
         char json[256];
-        snprintf(json, sizeof(json), "{\"ok\":true,\"target\":\"kernel\",\"bytes\":%llu,\"message\":\"内核 uImage 校验通过并写入内核槽 LBA 0x900000，重启后生效\"}", clen);
+        snprintf(json, sizeof(json), "{\"ok\":true,\"target\":\"kernel\",\"bytes\":%llu,\"message\":\"内核 uImage 校验通过并写入内核槽 LBA 0x1C00000，重启后生效\"}", clen);
         send_json(c, 200, json);
         return;
     }
     if (clen > ROOTFS_MAX_BYTES) {
-        send_json(c, 400, "{\"ok\":false,\"message\":\"rootfs 超过允许的最大 700 MiB，未写入\"}");
+        send_json(c, 400, "{\"ok\":false,\"message\":\"rootfs 超过允许的最大 9 GiB，未写入\"}");
         return;
     }
     if (clen < 64ULL * 1024ULL * 1024ULL) {

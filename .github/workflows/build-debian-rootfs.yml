@@ -48,7 +48,7 @@ jobs:
           exit 101
           EOF
           sudo chmod +x rootfs/usr/sbin/policy-rc.d
-          sudo chroot rootfs /bin/bash -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update; apt-get install -y --no-install-recommends systemd-sysv udev openssh-server iproute2 iputils-ping ca-certificates sudo alsa-utils v4l-utils libdrm-tests evtest usbutils'
+          sudo chroot rootfs /bin/bash -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update; apt-get install -y --no-install-recommends systemd-sysv udev openssh-server iproute2 iputils-ping ca-certificates sudo alsa-utils v4l-utils libdrm-tests evtest usbutils ffmpeg xfce4 xfce4-terminal lightdm lightdm-gtk-greeter xserver-xorg xserver-xorg-video-fbdev xinit mesa-utils x11-xserver-utils dbus-x11'
           sudo rm -f rootfs/usr/sbin/policy-rc.d
 
       - name: Configure host, SSH, root login and network
@@ -76,7 +76,7 @@ jobs:
             sudo chmod 700 rootfs/root/.ssh
             sudo chmod 600 rootfs/root/.ssh/authorized_keys
           fi
-          sudo chroot rootfs /bin/bash -c 'systemctl enable ssh.service systemd-networkd.service systemd-networkd.socket'
+          sudo chroot rootfs /bin/bash -c 'systemctl enable ssh.service systemd-networkd.service systemd-networkd.socket lightdm.service'
           sudo chroot rootfs /bin/bash -c 'apt-get clean; rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb /tmp/*'
           sudo rm -f rootfs/etc/machine-id
 
@@ -111,8 +111,8 @@ jobs:
           size_mb=$(sudo du -sm rootfs | awk '{print $1}')
           img_mb=$((size_mb + 192))
           img_mb=$(( (img_mb + 63) / 64 * 64 ))
-          if [ "$img_mb" -gt 640 ]; then
-            echo "rootfs image ${img_mb}MiB exceeds the 640MiB safe cap (must stay below the kernel slot at LBA 0x900000)" >&2
+          if [ "$img_mb" -gt 1536 ]; then
+            echo "rootfs image ${img_mb}MiB exceeds the 1536MiB cap (kernel slot moved to LBA 0x1C00000)" >&2
             exit 1
           fi
           echo "rootfs=${size_mb}MiB image=${img_mb}MiB" | tee rootfs-info.txt
