@@ -42,7 +42,11 @@ jobs:
           mkdir -p "$root/inputs" "$root/source" "$root/download" "$root/out" "$root/host-tools"
           cp -a src/. "$root/inputs/"
           cp -a patches/. "$root/inputs/"
-          bash scripts/fetch.sh "$root"
+          if [ "$TARGET_VARIANT" = tbx2-2g-media ]; then
+            FETCH_736=1 bash scripts/fetch.sh "$root"
+          else
+            bash scripts/fetch.sh "$root"
+          fi
           # fetch.sh pulls the 32-bit ARM nolibc toolchain; arm64 builds also need the AArch64 one.
           curl -fsSL --retry 3 --connect-timeout 20 "https://cdn.kernel.org/pub/tools/crosstool/files/bin/x86_64/14.2.0/x86_64-gcc-14.2.0-nolibc-aarch64-linux.tar.xz" -o "$root/download/x86_64-gcc-14.2.0-nolibc-aarch64-linux.tar.xz"
           tar -xf "$root/download/x86_64-gcc-14.2.0-nolibc-aarch64-linux.tar.xz" -C "$root/source"
