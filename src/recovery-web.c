@@ -33,7 +33,7 @@
 
 #define LBA_KERNEL 9437184ULL
 #define BLOCK_SZ 512ULL
-#define KERNEL_MAX_BYTES (27648ULL * BLOCK_SZ)
+#define KERNEL_MAX_BYTES (36864ULL * BLOCK_SZ)
 #define LBA_ROOTFS 7909376ULL
 #define ROOTFS_MAX_BYTES (700ULL * 1024ULL * 1024ULL)
 #define EMMC_DEV "/dev/mmcblk0"
@@ -68,7 +68,7 @@ static const char PAGE[] =
 "<div class='card'><div class='label'>恢复入口</div><div class='value good'>黑按钮 / misc 标记</div><div class='mono'>GPIO6_2 低电平触发</div></div>"
 "</div>"
 "<div class='panel'><div class='label'>固件上传与恢复</div>"
-"<div class='uprow'><select id='target'><option value='kernel'>内核 uImage → LBA 0x900000（最大 13.5 MiB）</option><option value='rootfs'>Debian rootfs ext4 → LBA 0x78B000（最大 700 MiB）</option></select>"
+			"<div class='uprow'><select id='target'><option value='kernel'>内核 uImage → LBA 0x900000（最大 18 MiB）</option><option value='rootfs'>Debian rootfs ext4 → LBA 0x78B000（最大 700 MiB）</option></select>"
 "<input type='file' id='file' onchange='pick()'></div>"
 "<progress id='upbar' max='100' value='0'></progress><div class='mono' id='upinfo'>未选择文件</div>"
 "<div class='actions'><button class='primary' id='btnup' onclick='upload()'>上传并写入 eMMC</button><button onclick='reboot()'>重启验证</button></div>"
@@ -267,7 +267,7 @@ static void handle_upload(int c, const char *req, const char *path) {
     }
     if (target_kernel) {
         if (clen > KERNEL_MAX_BYTES) {
-            send_json(c, 400, "{\"ok\":false,\"message\":\"内核镜像超过槽位大小 14,155,776 字节，未写入\"}");
+			send_json(c, 400, "{\"ok\":false,\"message\":\"内核镜像超过槽位大小 18,874,368 字节，未写入\"}");
             return;
         }
         unsigned char *buf = malloc((size_t)clen);
