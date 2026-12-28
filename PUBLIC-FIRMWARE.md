@@ -13,7 +13,7 @@
 启动顺序：
 
 1. U-Boot 读取 DTB 与 `uImage`，打印 `Autobooting in 2 seconds` 后执行 `bootm 0x1fdffc0`。
-2. 公共 initramfs 的 `/init`（`src/init-auto`）启动 `/bin/tbx2-screen-web -p 80 -f 10 -q 60`，因此屏幕镜像服务不依赖 rootfs，`switch_root` 后继续监听 80 端口。
+2. 公共 initramfs 的 `/init`（`src/init-auto`）启动 `/bin/tbx2-screen-web -p 80 -f 10 -q 60`，因此实时监控、终端与会话服务不依赖 rootfs，`switch_root` 后继续监听 80 端口。
 3. 检测恢复按键/`misc` 的 `boot-recovery` 标志：命中则启动无界面恢复路径。
 4. 正常路径：`losetup -o 4049600512 /dev/loop0 /dev/mmcblk0` → `mount -t ext4 -o rw /dev/loop0 /newroot` → 挂载 proc/sys/dev → `switch_root /newroot /sbin/init`。
 5. rootfs 不存在或挂载失败：`start_recovery fallback`，保持 HDMI 镜像在线，等待上传/修复 rootfs。
@@ -25,7 +25,7 @@
 - `src/recovery-web.c` 在公共固件构建时带 `-DTBX2_ROOTFS_ONLY`：仅提供上传/烧录 rootfs 相关接口，不暴露会覆盖 `recovery` 分区内核的口子；启动参数支持 `-p <port>`。
 - `src/init-recovery` 在恢复路径中启动 `/bin/recovery-web`（默认 80 端口）。
 - 恢复页面为工具风格控制台：每 700 ms 做一次双向握手心跳，显示 RTT 与时钟偏移；连续 2 次失败才显示离线提示，恢复后自动重连。设备时钟从 1970 起算（无 RTC/NTP）时显示“设备时钟未校准”，不再给出无意义的偏移值。
-- 正常路径启动的 `/bin/tbx2-screen-web` 提供实时画面、`/snapshot.jpg`、`/stream.mjpeg` 回放等页面 API。
+- 正常路径启动的 `/bin/tbx2-screen-web` 提供实时画面、`/snapshot.jpg`、`/stream.mjpeg` 回放、`/api/info`（动态 IP、SSH 登录与密码修改）和 `/api/terminal/*`（独立 PTY 会话）；监控页面采用工具风格 xterm.js 控制台，支持键盘直通开关（关闭时仅读可选中复制）、无底部输入栏、无“回放启动过程”按钮。回放接口保留供自动化使用。
 
 ## 3. 构建
 
@@ -33,7 +33,7 @@
 bash scripts/build_arm64.sh tbx2-2g-media
 ```
 
-GitHub Actions 的 `build-minimal.yml` 同样支持 `TARGET_VARIANT=tbx2-2g-media`，产物中打包 `release-arm64-tbx2-2g-media/` 与 `initramfs-i...` 等文件；脚本会打包 `uImage` 并检查 `uImage` 不超过 18 MiB 读取窗口和 20 MiB 分区容量。输出目录内 `uImage` 需由 `pack_recovery.py` 零填充扩展为 20 MiB 的 `recovery-public.img` 后才能写入分区。
+GitHub Actions 的 `build-minimal.yml` 同样支持 `TARGET_VARIANT=tbx2-2g-media`，产物中打包 `release-arm64-7.3.6-all-2g-hdmi-media/` 与 `initramfs-i...` 等文件；脚本会打包 `uImage` 并检查 `uImage` 不超过 18 MiB 读取窗口和 20 MiB 分区容量。输出目录内 `uImage` 需由 `pack_recovery.py` 零填充扩展为 20 MiB 的 `recovery-public.img` 后才能写入分区。
 
 ## 4. 刷写 `recovery` 分区
 
@@ -81,3 +81,4 @@ legacy_bootcmd=run fephy_init; mmc read 0 0x8020000 0x10000 0x1000; mmc read 0 0
 - 刷写后冷启动串口日志（`tbx2_inspect/checks/coldboot-fixed-20261229.bin`）：`Net: gmac0` → `Autobooting in 2 seconds` → `Legacy Image at 01fdffc0` → `Data Size: 15081480` → `HG680KD AARCH64 PUBLIC FIRMWARE` → `Replaceable rootfs mounted; switching root` → Debian 12 login；**`applet not found` 计数为 0**，`eth0 Link is Up - 100Mbps/Full`（约 10.98 s）。
 - 最终验收（`tbx2_inspect/checks/verify-fixed-public.json`）：SSH（`root@169.254.102.83`）正常，root 挂载为 `/dev/loop0 ext4 rw,noatime`（offset 4049600512，backing `/dev/mmcblk0`），PID 1 为 `/sbin/init`，systemd `running`；`/bin/tbx2-screen-web -p 80 -f 10 -q 60`（PID 105）监听 80 端口且经 `switch_root` 存活。HTTP `/ping`、`/status`（1920x1080，10 fps，seq 95→114）正常；`/snapshot.jpg` 35756B，实时流 `/stream.mjpeg?replay=0` 6.2 s 收到 13 JPEG 帧（465732B），回放 `/stream.mjpeg?replay=1` 1.89 s 收到 110 JPEG 帧（6624551B）；回放首帧（`verify-fixed-public-replay-first.jpg`，207776B）确认为内核启动日志/启动过程画面，末帧（`verify-fixed-public-replay.jpg`）为 Debian login 控制台。启动过程回放与实时画面在新公共固件上均通过。
 - 说明：`tbx2-screen-web` 从 initramfs 启动后 `/proc/105/exe` 显示 `(deleted)` 是因为 `switch_root` 后原 initramfs 根被替换，属于正常现象，不影响采集、HTTP 服务与回放。设备当前运行该修复后的公共固件与可替换 Debian rootfs；U-Boot 环境保留 `legacy_bootcmd` 作为旧内核回退路径。
+- 2026-12-29 监控页增强与 xterm 终端实机验收（提交 `fd322e3`）：CI run `52373335069` 以 `variant=tbx2-2g-media` 构建成功（内核 `7.3.6-hg680kd-arm64-aiao`），`uImage` 15,409,224 字节 SHA-256 `e02c01cebd14ebc002c014d9286a901d24b655a19461b4007d5a84b9012f89ce`，打包后的 `recovery-public.img` 20,971,520 字节 SHA-256 `de45bddc89ef2344ec9a76dbf8fdd4b4517c76e53307142f438f0bc35c3ab736`，写入 recovery 分区并经回读一致。重启后串口与 SSH 确认 `uname -r = 7.3.6-hg680kd-arm64-aiao`、Alpine `3.25.1`，直连别名 `169.254.102.83` 恢复后运行 `tbx2_inspect/preview/live_check.py --port 80` 17/17 通过（记录见 `tbx2_inspect/checks/live-check-port80-media.json`）：新版 xterm 页面 317,804 字节、无底部输入栏/无回放按钮；`/api/info` 实报动态 IPv4 与 SSH 凭据；终端打开/命令输入输出/尺寸调整/关闭/双会话并发/断开后重连正常；SSH 密码修改为新值可登录、旧密码被拒并可恢复；实时流与回放流期间 `/api/ping` 中位响应分别为 20.4 ms、21.0 ms；快照 JPEG 204,209 字节；recovery 哈希与刚写入镜像一致。监控与恢复隔离：监控模式下运行的仅有 `/bin/tbx2-screen-web -p 80 -f 10 -q 60`，无 `recovery-web` 进程，监控端口对 `/api/status` `/api/upload` `/api/recovery` 返回 404，恢复接口仅存在于独立 `recovery-web` 二进制。
