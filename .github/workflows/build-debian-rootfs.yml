@@ -92,8 +92,8 @@ jobs:
             rootfs/usr/local/sbin/enter-recovery \
             rootfs/usr/sbin/resize_ext4
           sudo ln -sf tbx2-busybox rootfs/usr/local/bin/devmem
-          sudo chmod 0644 rootfs/etc/systemd/system/*.service \
-            rootfs/etc/udev/rules.d/99-usb-automount.rules
+          sudo find rootfs/etc/systemd/system -maxdepth 1 -type f -exec chmod 0644 {} +
+          sudo chmod 0644 rootfs/etc/udev/rules.d/99-usb-automount.rules
           sudo mkdir -p rootfs/etc/systemd/system/multi-user.target.wants \
             rootfs/mnt/usb rootfs/var/log
           sudo ln -sf ../tbx2-gpio-watch.service \
