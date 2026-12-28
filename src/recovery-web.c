@@ -1,7 +1,9 @@
 /* TBX2-2 recovery dashboard + firmware uploader: tiny static aarch64 MUSL server.
  * GET /, GET /api/status, POST /api/reboot, POST /api/upload?target=kernel|rootfs
  * Recovery layer is intended to live in its own partition; uploads only write
- * the normal kernel slot (LBA 0x900000) or Debian rootfs slot (LBA 0x78B000).
+ * the normal kernel slot (LBA 0x1C00000) or system rootfs slot (LBA 0x78B000).
+ * It NEVER writes LBA 0..4095 (bootloader + saved env at LBA 2048) or
+ * LBA 4096..45055 (recovery partition): recovery stays independent of uploads.
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
