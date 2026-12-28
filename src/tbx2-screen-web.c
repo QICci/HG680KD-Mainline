@@ -14,6 +14,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,6 +22,8 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <sys/utsname.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <sys/types.h>
@@ -558,6 +561,346 @@ static void get_query_value(const char *query, const char *key, char *out, size_
     }
 }
 
+struct hw_prev_cpu {
+    int valid;
+    int n;
+    unsigned long long total[16];
+    unsigned long long idle[16];
+};
+static struct hw_prev_cpu hw_prev;
+static pthread_mutex_t hw_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int hw_read_file(const char *path, unsigned char *buf, size_t cap)
+{
+    if (cap == 0) return -1;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    ssize_t n = read(fd, buf, cap - 1);
+    close(fd);
+    if (n < 0) return -1;
+    buf[n] = 0;
+    return (int)n;
+}
+
+static void hw_clean_text(const unsigned char *in, int n, char *out, size_t cap)
+{
+    size_t j = 0;
+    if (cap == 0) return;
+    for (int i = 0; i < n && j + 1 < cap; i++) {
+        unsigned char c = in[i];
+        if (c == 0) {
+            if (j > 0 && out[j - 1] != ' ') out[j++] = ' ';
+            continue;
+        }
+        if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+        if (c < 0x20 || c >= 0x7f) continue;
+        out[j++] = (char)c;
+    }
+    while (j > 0 && out[j - 1] == ' ') j--;
+    out[j] = 0;
+}
+
+static void json_append(char *out, size_t cap, size_t *used, const char *fmt, ...)
+{
+    if (*used >= cap) return;
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(out + *used, cap - *used, fmt, ap);
+    va_end(ap);
+    if (n > 0) *used += (size_t)n;
+    if (*used >= cap) *used = cap - 1;
+}
+
+static void hw_read_board_soc(char *board, size_t board_cap, char *soc, size_t soc_cap,
+                              char *compatible, size_t comp_cap)
+{
+    unsigned char raw[512];
+    snprintf(board, board_cap, "--");
+    snprintf(soc, soc_cap, "--");
+    if (comp_cap) compatible[0] = 0;
+    int n = hw_read_file(ALPINE_ROOT "/sys/firmware/devicetree/base/model", raw, sizeof(raw));
+    if (n > 0) {
+        hw_clean_text(raw, n, board, board_cap);
+        if (!board[0]) snprintf(board, board_cap, "--");
+    }
+    n = hw_read_file(ALPINE_ROOT "/sys/firmware/devicetree/base/compatible", raw, sizeof(raw));
+    if (n > 0) {
+        hw_clean_text(raw, n, compatible, comp_cap);
+        if (strstr(compatible, "hi3798mv320")) {
+            snprintf(soc, soc_cap, "HiSilicon Hi3798MV320");
+        } else if (compatible[0]) {
+            char *sp = strchr(compatible, ' ');
+            if (sp) *sp = 0;
+            snprintf(soc, soc_cap, "%s", compatible);
+        }
+    }
+}
+
+static void hw_read_cpu_model(const char *soc, char *out, size_t cap, int *cores_out)
+{
+    int cores = 0;
+    char part[32] = "";
+    char buf[4096];
+    int n = hw_read_file(ALPINE_ROOT "/proc/cpuinfo", (unsigned char *)buf, sizeof(buf));
+    if (n > 0) {
+        buf[n] = 0;
+        char *p = buf;
+        while (p && *p) {
+            char *line = p;
+            char *nl = strchr(p, '\n');
+            if (nl) { *nl = 0; p = nl + 1; } else p = NULL;
+            if (strncmp(line, "processor", 9) == 0) {
+                cores++;
+            } else if (strncmp(line, "CPU part", 8) == 0) {
+                char *colon = strchr(line, ':');
+                if (colon) {
+                    char *c = colon + 1;
+                    while (*c == ' ' || *c == '\t') c++;
+                    char *e = c + strlen(c);
+                    while (e > c && (e[-1] == '\r' || e[-1] == '\n' || e[-1] == ' ' || e[-1] == '\t')) *--e = 0;
+                    snprintf(part, sizeof(part), "%s", c);
+                }
+            }
+        }
+    }
+    const char *name = part[0] ? part : "ARMv8";
+    if (strcmp(part, "0xd05") == 0) name = "ARM Cortex-A55";
+    else if (strcmp(part, "0xd03") == 0) name = "ARM Cortex-A53";
+    else if (strcmp(part, "0xd0b") == 0) name = "ARM Cortex-A76";
+    else if (strcmp(part, "0xd41") == 0) name = "ARM Cortex-A78";
+    else if (strcmp(part, "0xd44") == 0) name = "ARM Cortex-A53";
+    if (cores > 0) {
+        if (soc && soc[0] && strcmp(soc, "--") != 0)
+            snprintf(out, cap, "%s · %d× %s", soc, cores, name);
+        else
+            snprintf(out, cap, "%d× %s", cores, name);
+    } else {
+        snprintf(out, cap, "%s", (soc && soc[0]) ? soc : "--");
+    }
+    *cores_out = cores;
+}
+
+static int hw_parse_cpu(unsigned long long *tot, unsigned long long *idle, int max)
+{
+    FILE *f = fopen(ALPINE_ROOT "/proc/stat", "r");
+    if (!f) return 0;
+    char line[512];
+    int n = 0;
+    while (fgets(line, sizeof(line), f)) {
+        if (strncmp(line, "cpu", 3) != 0) continue;
+        const char *p = line + 3;
+        int is_total = 0;
+        if (*p == ' ' || *p == '\t') {
+            is_total = 1;
+        } else if (*p >= '0' && *p <= '9') {
+            while (*p >= '0' && *p <= '9') p++;
+        } else {
+            continue;
+        }
+        unsigned long long v[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+        int got = sscanf(p, "%llu %llu %llu %llu %llu %llu %llu %llu",
+                         &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7]);
+        if (got < 4) continue;
+        unsigned long long sum = 0;
+        for (int i = 0; i < 8; i++) sum += v[i];
+        unsigned long long idl = v[3] + v[4];
+        if (is_total) {
+            if (n == 0) {
+                if (max > 0) { tot[0] = sum; idle[0] = idl; }
+                n = 1;
+            }
+        } else if (n > 0) {
+            if (n < max) { tot[n] = sum; idle[n] = idl; }
+            n++;
+        }
+    }
+    fclose(f);
+    if (n > max) n = max;
+    return n;
+}
+
+static void hw_parse_meminfo(unsigned long long *vals, int nvals)
+{
+    for (int i = 0; i < nvals; i++) vals[i] = 0;
+    FILE *f = fopen(ALPINE_ROOT "/proc/meminfo", "r");
+    if (!f) return;
+    char line[256], key[64];
+    unsigned long long v = 0;
+    while (fgets(line, sizeof(line), f)) {
+        if (sscanf(line, "%63s %llu", key, &v) != 2) continue;
+        if (strcmp(key, "MemTotal:") == 0 && nvals > 0) vals[0] = v;
+        else if (strcmp(key, "MemAvailable:") == 0 && nvals > 1) vals[1] = v;
+        else if (strcmp(key, "MemFree:") == 0 && nvals > 2) vals[2] = v;
+        else if (strcmp(key, "Buffers:") == 0 && nvals > 3) vals[3] = v;
+        else if (strcmp(key, "Cached:") == 0 && nvals > 4) vals[4] = v;
+        else if (strcmp(key, "SwapTotal:") == 0 && nvals > 5) vals[5] = v;
+        else if (strcmp(key, "SwapFree:") == 0 && nvals > 6) vals[6] = v;
+    }
+    fclose(f);
+    if (nvals > 2 && vals[1] == 0) vals[1] = vals[2];
+}
+
+static double hw_read_temperature(char *source, size_t cap)
+{
+    double best = -9999.0;
+    int found = 0;
+    char path[320];
+    if (cap) source[0] = 0;
+    for (int i = 0; i < 12; i++) {
+        snprintf(path, sizeof(path), ALPINE_ROOT "/sys/class/thermal/thermal_zone%d/temp", i);
+        FILE *f = fopen(path, "r");
+        if (!f) continue;
+        long long t = 0;
+        int ok = (fscanf(f, "%lld", &t) == 1);
+        fclose(f);
+        if (!ok) continue;
+        double c = (double)t / 1000.0;
+        if (c > -40.0 && c < 150.0 && (!found || c > best)) {
+            best = c; found = 1;
+            char typepath[320], ztype[48] = "";
+            snprintf(typepath, sizeof(typepath), ALPINE_ROOT "/sys/class/thermal/thermal_zone%d/type", i);
+            FILE *tf = fopen(typepath, "r");
+            if (tf) {
+                if (fgets(ztype, sizeof(ztype), tf)) {
+                    size_t zl = strlen(ztype);
+                    while (zl > 0 && (ztype[zl - 1] == '\n' || ztype[zl - 1] == '\r'))
+                        ztype[--zl] = 0;
+                }
+                fclose(tf);
+            }
+            if (ztype[0]) snprintf(source, cap, "%s", ztype);
+            else snprintf(source, cap, "thermal_zone%d", i);
+        }
+    }
+    for (int h = 0; h < 12; h++) {
+        for (int k = 1; k <= 4; k++) {
+            snprintf(path, sizeof(path), ALPINE_ROOT "/sys/class/hwmon/hwmon%d/temp%d_input", h, k);
+            FILE *f = fopen(path, "r");
+            if (!f) continue;
+            long long t = 0;
+            int ok = (fscanf(f, "%lld", &t) == 1);
+            fclose(f);
+            if (!ok) continue;
+            double c = (double)t / 1000.0;
+            if (c > -40.0 && c < 150.0 && (!found || c > best)) {
+                best = c; found = 1;
+                snprintf(source, cap, "hwmon%d/temp%d_input", h, k);
+            }
+        }
+    }
+    return found ? best : -9999.0;
+}
+
+static int build_hardware_json(char *out, size_t cap)
+{
+    if (cap == 0) return 0;
+    char board[256], soc[128], compatible[256], cpu_name[256], temp_src[64];
+    hw_read_board_soc(board, sizeof(board), soc, sizeof(soc), compatible, sizeof(compatible));
+    int cpu_cores = 0;
+    hw_read_cpu_model(soc, cpu_name, sizeof(cpu_name), &cpu_cores);
+
+    int nstat = 0, cpu_ready = 0, ncores_pct = 0;
+    double cpu_pct = 0.0;
+    double cores_pct[15];
+    memset(cores_pct, 0, sizeof(cores_pct));
+    unsigned long long tot[16], idle[16];
+    memset(tot, 0, sizeof(tot));
+    memset(idle, 0, sizeof(idle));
+    pthread_mutex_lock(&hw_lock);
+    nstat = hw_parse_cpu(tot, idle, 16);
+    if (nstat > 0) {
+        if (hw_prev.valid && hw_prev.n == nstat) {
+            for (int i = 0; i < nstat; i++) {
+                unsigned long long dt = tot[i] > hw_prev.total[i] ? tot[i] - hw_prev.total[i] : 0;
+                unsigned long long di = idle[i] > hw_prev.idle[i] ? idle[i] - hw_prev.idle[i] : 0;
+                double p = dt > 0 ? (double)(dt > di ? dt - di : 0) * 100.0 / (double)dt : 0.0;
+                if (p < 0.0) p = 0.0;
+                if (p > 100.0) p = 100.0;
+                if (i == 0) cpu_pct = p;
+                else if (ncores_pct < 15) cores_pct[ncores_pct++] = p;
+            }
+            cpu_ready = 1;
+        }
+        memcpy(hw_prev.total, tot, sizeof(tot));
+        memcpy(hw_prev.idle, idle, sizeof(idle));
+        hw_prev.n = nstat;
+        hw_prev.valid = 1;
+    }
+    pthread_mutex_unlock(&hw_lock);
+
+    double l1 = 0, l5 = 0, l15 = 0;
+    int running = 0, processes = 0, lastpid = 0;
+    FILE *f = fopen(ALPINE_ROOT "/proc/loadavg", "r");
+    if (f) {
+        if (fscanf(f, "%lf %lf %lf %d/%d %d", &l1, &l5, &l15, &running, &processes, &lastpid) != 6)
+            running = processes = 0;
+        fclose(f);
+    }
+
+    unsigned long long mem[7];
+    hw_parse_meminfo(mem, 7);
+
+    unsigned long long rf_total = 0, rf_used = 0, rf_avail = 0;
+    int rootfs_ok = 0;
+    struct statvfs sv;
+    if (statvfs(ALPINE_ROOT, &sv) == 0) {
+        unsigned long long frsz = (unsigned long long)(sv.f_frsize ? sv.f_frsize : sv.f_bsize);
+        rf_total = (unsigned long long)sv.f_blocks * frsz;
+        unsigned long long rf_free = (unsigned long long)sv.f_bfree * frsz;
+        rf_avail = (unsigned long long)sv.f_bavail * frsz;
+        rf_used = rf_total > rf_free ? rf_total - rf_free : 0;
+        rootfs_ok = 1;
+    }
+    unsigned long long emmc_bytes = 0;
+    f = fopen(ALPINE_ROOT "/sys/class/block/mmcblk0/size", "r");
+    if (f) {
+        unsigned long long sectors = 0;
+        if (fscanf(f, "%llu", &sectors) == 1) emmc_bytes = sectors * 512ULL;
+        fclose(f);
+    }
+    double up = 0;
+    f = fopen(ALPINE_ROOT "/proc/uptime", "r");
+    if (f) { (void)fscanf(f, "%lf", &up); fclose(f); }
+    struct utsname un;
+    if (uname(&un) != 0) memset(&un, 0, sizeof(un));
+    double temp_c = hw_read_temperature(temp_src, sizeof(temp_src));
+    int temp_ok = (temp_c > -900.0);
+
+    char e_board[256], e_soc[192], e_comp[256], e_cpu[256], e_temp[96], e_host[128], e_kernel[128], e_machine[64];
+    json_escape_copy(board, e_board, sizeof(e_board));
+    json_escape_copy(soc, e_soc, sizeof(e_soc));
+    json_escape_copy(compatible, e_comp, sizeof(e_comp));
+    json_escape_copy(cpu_name, e_cpu, sizeof(e_cpu));
+    json_escape_copy(temp_src, e_temp, sizeof(e_temp));
+    json_escape_copy(un.nodename, e_host, sizeof(e_host));
+    json_escape_copy(un.release, e_kernel, sizeof(e_kernel));
+    json_escape_copy(un.machine, e_machine, sizeof(e_machine));
+
+    size_t used = 0;
+    json_append(out, cap, &used,
+                "{\"board\":\"%s\",\"soc\":\"%s\",\"compatible\":\"%s\",\"cpu_model\":\"%s\",\"cpu_cores\":%d,\"cpu_ready\":%s,\"cpu_pct\":",
+                e_board, e_soc, e_comp, e_cpu, cpu_cores, cpu_ready ? "true" : "false");
+    if (cpu_ready) json_append(out, cap, &used, "%.1f", cpu_pct);
+    else json_append(out, cap, &used, "null");
+    json_append(out, cap, &used, ",\"cores_pct\":[");
+    for (int i = 0; i < ncores_pct; i++)
+        json_append(out, cap, &used, "%s%.1f", i ? "," : "", cores_pct[i]);
+    json_append(out, cap, &used,
+                "],\"load\":[%.2f,%.2f,%.2f],\"procs_running\":%d,\"procs_total\":%d,"
+                "\"mem_total_kb\":%llu,\"mem_avail_kb\":%llu,\"mem_free_kb\":%llu,\"mem_buffers_kb\":%llu,\"mem_cached_kb\":%llu,"
+                "\"swap_total_kb\":%llu,\"swap_free_kb\":%llu,"
+                "\"rootfs_ok\":%s,\"rootfs_total_bytes\":%llu,\"rootfs_used_bytes\":%llu,\"rootfs_avail_bytes\":%llu,\"emmc_total_bytes\":%llu,\"temp_c\":",
+                l1, l5, l15, running, processes,
+                mem[0], mem[1], mem[2], mem[3], mem[4], mem[5], mem[6],
+                rootfs_ok ? "true" : "false", rf_total, rf_used, rf_avail, emmc_bytes);
+    if (temp_ok) json_append(out, cap, &used, "%.1f", temp_c);
+    else json_append(out, cap, &used, "null");
+    json_append(out, cap, &used,
+                ",\"temp_source\":\"%s\",\"uptime\":%.1f,\"hostname\":\"%s\",\"kernel\":\"%s\",\"machine\":\"%s\"}",
+                e_temp, up, e_host, e_kernel, e_machine);
+    return (int)used;
+}
+
 static int build_info_json(int fd, char *out, size_t cap)
 {
     struct sockaddr_in sa;
@@ -604,6 +947,8 @@ static int build_info_json(int fd, char *out, size_t cap)
     memset(pw, 0, sizeof(pw));
     int ssh_ready = (access(ALPINE_ROOT "/etc/shadow", R_OK) == 0 &&
                      access(ALPINE_ROOT "/usr/sbin/dropbear", X_OK) == 0) ? 1 : 0;
+    char hwjson[4096];
+    build_hardware_json(hwjson, sizeof(hwjson));
     size_t used = 0;
     used += (size_t)snprintf(out + used, cap - used,
                              "{\"ok\":true,\"ip\":\"%s\",\"ips\":[", lip);
@@ -611,8 +956,8 @@ static int build_info_json(int fd, char *out, size_t cap)
         used += (size_t)snprintf(out + used, cap - used, "%s\"%s\"", k ? "," : "", ips[k]);
     if (used < cap)
         used += (size_t)snprintf(out + used, cap - used,
-                                 "],\"ssh_user\":\"root\",\"ssh_port\":22,\"ssh_password\":\"%s\",\"ssh_ready\":%s}\n",
-                                 pwe, ssh_ready ? "true" : "false");
+                                 "],\"ssh_user\":\"root\",\"ssh_port\":22,\"ssh_password\":\"%s\",\"ssh_ready\":%s,\"hardware\":%s}\n",
+                                 pwe, ssh_ready ? "true" : "false", hwjson);
     memset(pwe, 0, sizeof(pwe));
     if (used >= cap) used = cap - 1;
     out[used] = 0;
@@ -778,6 +1123,25 @@ static const char *page_html =
 ".panel-bar a{color:#7fb8ff;text-decoration:none;font-size:12px;font-family:var(--mono)}\n"
 ".panel-bar a:hover{text-decoration:underline}\n"
 ".mono{font-family:var(--mono);font-size:11px;color:var(--muted)}\n"
+".hw-panel{flex:0 0 auto;border-top:1px solid var(--line);background:var(--panel2)}\n"
+".hw-head{padding:6px 10px}\n"
+".hw-grid{display:grid;grid-template-columns:1.35fr 1fr 1fr .9fr;gap:1px;background:var(--line)}\n"
+".hw-card{background:var(--panel);padding:7px 10px 8px;min-width:0;display:flex;flex-direction:column;gap:4px}\n"
+".hw-label{font:10px/1.2 var(--mono);color:var(--muted);letter-spacing:.4px;text-transform:uppercase}\n"
+".hw-main{font:13px/1.3 var(--mono);color:#eef4fa;min-height:17px;overflow-wrap:anywhere}\n"
+".hw-model{font-size:11px;color:#c6d3e0}\n"
+".hw-row{display:flex;justify-content:space-between;align-items:baseline;gap:6px;font:11px var(--mono);color:var(--muted)}\n"
+".hw-row b{font:12px var(--mono);color:#eef4fa;font-weight:600;white-space:nowrap}\n"
+".meter{height:4px;background:#1a2836;border-radius:2px;overflow:hidden}\n"
+".meter i{display:block;height:100%;width:0;background:var(--accent);transition:width .35s linear}\n"
+".meter i.warn{background:var(--amber)}\n"
+".meter i.hot{background:var(--red)}\n"
+".hw-sub{font:10px/1.25 var(--mono);color:var(--muted);overflow-wrap:anywhere}\n"
+".hw-cores{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;margin-top:1px}\n"
+".hw-core{min-width:0}\n"
+".hw-core span{display:flex;justify-content:space-between;font:9px/1.2 var(--mono);color:var(--muted);margin-bottom:2px}\n"
+".hw-core .meter{height:3px}\n"
+"@media(max-width:1100px){.hw-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}\n"
 ".screen-wrap{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;background:#000;overflow:hidden}\n"
 "#screen{display:block;max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain}\n"
 ".term-pane{flex:1;min-height:0;display:flex;background:#0a0f15;position:relative}\n"
@@ -805,7 +1169,7 @@ static const char *page_html =
 ".field input:focus{border-color:var(--accent)}\n"
 ".field .err{font-size:11px;color:#ff8a8a;min-height:16px;line-height:1.4}\n"
 ".offline .mbox{border-color:#8d4040}\n"
-"@media(max-width:640px){body{overflow:auto;min-height:100vh;height:auto}.topbar{padding:9px 12px}.tabs{padding:0 8px}.tab{padding:8px 11px}.info-grid{grid-template-columns:1fr}main{padding:8px 10px 10px;gap:6px;overflow:visible;flex:none;min-height:0}.panel{min-height:320px;height:62vh;flex:none}.term-hint{display:none}.brand .sub{font-size:11px}.status{justify-content:flex-start}}\n"
+"@media(max-width:640px){body{overflow:auto;min-height:100vh;height:auto}.topbar{padding:9px 12px}.tabs{padding:0 8px}.tab{padding:8px 11px}.info-grid{grid-template-columns:1fr}main{padding:8px 10px 10px;gap:6px;overflow:visible;flex:none;min-height:0}.panel{min-height:320px;height:62vh;flex:none}#livePanel{height:auto;min-height:0}#livePanel .screen-wrap{flex:none;aspect-ratio:16/9;min-height:0;max-height:none}#livePanel #screen{width:100%;height:100%}.hw-grid{grid-template-columns:1fr}.term-hint{display:none}.brand .sub{font-size:11px}.status{justify-content:flex-start}}\n"
 "</style>\n"
 "</head>\n"
 "<body>\n"
@@ -837,8 +1201,40 @@ static const char *page_html =
 "</section>\n"
 "<main>\n"
 " <section class=\"panel\" id=\"livePanel\">\n"
-"  <div class=\"panel-bar\"><div class=\"left\"><span>实时画面</span><span class=\"mono\" id=\"streamInfo\">连接中…</span></div><div class=\"left\"><a href=\"/snapshot.jpg\" target=\"_blank\" rel=\"noopener\">当前截屏</a><a href=\"/status\" target=\"_blank\" rel=\"noopener\">状态 JSON</a></div></div>\n"
+"  <div class=\"panel-bar\"><div class=\"left\"><span>实时画面</span><span class=\"mono\" id=\"streamInfo\">连接中…</span></div><div class=\"left\"><a href=\"/snapshot.jpg\" target=\"_blank\" rel=\"noopener\">当前截屏</a><a href=\"/status\" target=\"_blank\" rel=\"noopener\">状态 JSON</a><a href=\"/api/hardware\" target=\"_blank\" rel=\"noopener\">硬件 JSON</a></div></div>\n"
 "  <div class=\"screen-wrap\"><img id=\"screen\" alt=\"HDMI 实时画面\"></div>\n"
+"  <section class=\"hw-panel\" id=\"hwPanel\" aria-label=\"设备硬件状态\">\n"
+"   <div class=\"panel-bar hw-head\"><div class=\"left\"><span>硬件状态</span><span class=\"mono\" id=\"hwBoard\">--</span></div><div class=\"left\"><span class=\"mono\" id=\"hwUpdated\">等待刷新…</span></div></div>\n"
+"   <div class=\"hw-grid\">\n"
+"    <div class=\"hw-card\">\n"
+"     <div class=\"hw-label\">CPU 处理器</div>\n"
+"     <div class=\"hw-main hw-model\" id=\"hwCpuModel\">--</div>\n"
+"     <div class=\"hw-row\"><span>总占用</span><b id=\"hwCpuPct\">--</b></div>\n"
+"     <div class=\"meter\"><i id=\"hwCpuBar\"></i></div>\n"
+"     <div class=\"hw-sub\" id=\"hwCpuLoad\">负载 -- / -- / --</div>\n"
+"     <div class=\"hw-cores\" id=\"hwCores\"></div>\n"
+"    </div>\n"
+"    <div class=\"hw-card\">\n"
+"     <div class=\"hw-label\">内存</div>\n"
+"     <div class=\"hw-main\" id=\"hwMemMain\">--</div>\n"
+"     <div class=\"meter\"><i id=\"hwMemBar\"></i></div>\n"
+"     <div class=\"hw-sub\" id=\"hwMemSub\">正在读取内存信息…</div>\n"
+"    </div>\n"
+"    <div class=\"hw-card\">\n"
+"     <div class=\"hw-label\">存储 · Alpine rootfs</div>\n"
+"     <div class=\"hw-main\" id=\"hwDiskMain\">--</div>\n"
+"     <div class=\"meter\"><i id=\"hwDiskBar\"></i></div>\n"
+"     <div class=\"hw-sub\" id=\"hwDiskSub\">正在读取存储信息…</div>\n"
+"    </div>\n"
+"    <div class=\"hw-card\">\n"
+"     <div class=\"hw-label\">温度</div>\n"
+"     <div class=\"hw-main\" id=\"hwTemp\">--</div>\n"
+"     <div class=\"hw-sub\" id=\"hwTempSub\">读取中…</div>\n"
+"     <div class=\"hw-sub\" id=\"hwUptime\">运行 --</div>\n"
+"     <div class=\"hw-sub\" id=\"hwKernel\">内核 --</div>\n"
+"    </div>\n"
+"   </div>\n"
+"  </section>\n"
 " </section>\n"
 " <section class=\"panel\" id=\"termPanel\" hidden>\n"
 "  <div class=\"panel-bar\"><div class=\"left\"><span>交互终端</span><span class=\"mono\" id=\"termState\">未连接</span><label class=\"switch\" title=\"开启后直接在终端区域键入；关闭后键盘不再发送到设备\"><input type=\"checkbox\" id=\"termCapture\" checked><span class=\"track\"></span><span>键盘直通</span></label></div><div class=\"left\"><button type=\"button\" class=\"ghost\" id=\"termClearBtn\">清屏</button><button type=\"button\" class=\"ghost\" id=\"termReconnectBtn\">重新连接</button></div></div>\n"
@@ -987,8 +1383,84 @@ static const char *page_html =
 " $('sshPass').textContent=j.ssh_password||'--';\n"
 " $('passSub').textContent=j.ssh_ready?'点击“修改”可立即更新 root 密码':'SSH 仅在可替换系统启动后可用';\n"
 "}\n"
+"function hwFmtBytes(n){\n"
+" n=Number(n||0); if(!isFinite(n)||n<=0) return '0 B';\n"
+" var u=['B','KiB','MiB','GiB','TiB'], i=0;\n"
+" while(n>=1024 && i<u.length-1){ n/=1024; i++; }\n"
+" return (i===0?String(Math.round(n)):n.toFixed(i===1?0:1))+' '+u[i];\n"
+"}\n"
+"function hwFmtKb(kb){ return hwFmtBytes(Number(kb||0)*1024); }\n"
+"function hwPad2(n){ return n<10?'0'+n:''+n; }\n"
+"function hwSetMeter(id,pct){\n"
+" var el=$(id); if(!el) return; pct=Number(pct); if(!isFinite(pct)) pct=0;\n"
+" pct=Math.max(0,Math.min(100,pct));\n"
+" el.style.width=pct.toFixed(1)+'%';\n"
+" el.className=pct>=90?'hot':(pct>=75?'warn':'');\n"
+"}\n"
+"function renderHardware(hw){\n"
+" if(!hw){ $('hwUpdated').textContent='等待硬件数据…'; return; }\n"
+" var now=new Date();\n"
+" $('hwUpdated').textContent='更新于 '+hwPad2(now.getHours())+':'+hwPad2(now.getMinutes())+':'+hwPad2(now.getSeconds())+' · 随设备信息每 2 秒刷新';\n"
+" $('hwBoard').textContent=(hw.board&&hw.board!=='--'?hw.board:'设备')+(hw.soc&&hw.soc!=='--'?' · '+hw.soc:'');\n"
+" $('hwCpuModel').textContent=hw.cpu_model||'--';\n"
+" var cpuReady=!!hw.cpu_ready;\n"
+" if(cpuReady && hw.cpu_pct!==null && hw.cpu_pct!==undefined && isFinite(Number(hw.cpu_pct))){\n"
+"  var cp=Number(hw.cpu_pct); $('hwCpuPct').textContent=cp.toFixed(1)+'%'; hwSetMeter('hwCpuBar',cp);\n"
+" } else {\n"
+"  $('hwCpuPct').textContent='采样中…'; hwSetMeter('hwCpuBar',0);\n"
+" }\n"
+" var loads=Array.isArray(hw.load)?hw.load:[];\n"
+" var loadText='--';\n"
+" if(loads.length>=3) loadText=Number(loads[0]).toFixed(2)+' / '+Number(loads[1]).toFixed(2)+' / '+Number(loads[2]).toFixed(2);\n"
+" $('hwCpuLoad').textContent='负载 '+loadText+(hw.procs_total?(' · 进程 '+Number(hw.procs_running||0)+'/'+Number(hw.procs_total)):'');\n"
+" var cores=Array.isArray(hw.cores_pct)?hw.cores_pct:[];\n"
+" var cw=$('hwCores'); cw.innerHTML='';\n"
+" if(cores.length){\n"
+"  cores.forEach(function(v,i){\n"
+"   var box=document.createElement('div'); box.className='hw-core';\n"
+"   var lab=document.createElement('span'); var nm=document.createElement('span'); nm.textContent='C'+i;\n"
+"   var val=document.createElement('span'); val.textContent=Number(v).toFixed(0)+'%';\n"
+"   lab.appendChild(nm); lab.appendChild(val); box.appendChild(lab);\n"
+"   var m=document.createElement('div'); m.className='meter'; var b=document.createElement('i');\n"
+"   var p=Math.max(0,Math.min(100,Number(v)||0)); b.style.width=p.toFixed(0)+'%';\n"
+"   if(p>=90) b.className='hot'; else if(p>=75) b.className='warn';\n"
+"   m.appendChild(b); box.appendChild(m); cw.appendChild(box);\n"
+"  });\n"
+" } else {\n"
+"  var wait=document.createElement('div'); wait.className='hw-sub'; wait.textContent=cpuReady?'':'首次采样中…'; cw.appendChild(wait);\n"
+" }\n"
+" var mt=Number(hw.mem_total_kb||0), ma=Number(hw.mem_avail_kb||0);\n"
+" if((hw.mem_avail_kb===undefined || hw.mem_avail_kb===null) && hw.mem_free_kb!==undefined) ma=Number(hw.mem_free_kb||0);\n"
+" var mu=Math.max(0,mt-ma), mp=mt>0?mu/mt*100:0;\n"
+" $('hwMemMain').textContent=mt>0?(hwFmtKb(mu)+' / '+hwFmtKb(mt)):'--';\n"
+" hwSetMeter('hwMemBar',mp);\n"
+" var ms='可用 '+hwFmtKb(ma); if(mt>0) ms+=' · 占用 '+mp.toFixed(1)+'%';\n"
+" var st=Number(hw.swap_total_kb||0);\n"
+" if(st>0){ var su=Math.max(0,st-Number(hw.swap_free_kb||0)); ms+=' · Swap '+hwFmtKb(su)+'/'+hwFmtKb(st); }\n"
+" $('hwMemSub').textContent=ms;\n"
+" var dt=Number(hw.rootfs_total_bytes||0), du=Number(hw.rootfs_used_bytes||0), da=Number(hw.rootfs_avail_bytes||0);\n"
+" var dp=dt>0?du/dt*100:0;\n"
+" $('hwDiskMain').textContent=dt>0?(hwFmtBytes(du)+' / '+hwFmtBytes(dt)):(hw.rootfs_ok===false?'读取失败':'--');\n"
+" hwSetMeter('hwDiskBar',dp);\n"
+" var ds='可用 '+hwFmtBytes(da); if(dt>0) ds+=' · 占用 '+dp.toFixed(1)+'%';\n"
+" if(Number(hw.emmc_total_bytes||0)>0) ds+=' · eMMC '+hwFmtBytes(hw.emmc_total_bytes);\n"
+" $('hwDiskSub').textContent=ds;\n"
+" if(hw.temp_c!==null && hw.temp_c!==undefined && hw.temp_source && isFinite(Number(hw.temp_c))){\n"
+"  $('hwTemp').textContent=Number(hw.temp_c).toFixed(1)+' °C';\n"
+"  $('hwTempSub').textContent='来源 '+(hw.temp_source||'TSENSOR')+' · 未校准';\n"
+" } else {\n"
+"  $('hwTemp').textContent='--';\n"
+"  $('hwTempSub').textContent='读取失败';\n"
+" }\n"
+" var up=Number(hw.uptime||0);\n"
+" if(isFinite(up)&&up>=0){\n"
+"  var d=Math.floor(up/86400), hh=Math.floor(up%86400/3600), mm=Math.floor(up%3600/60), ss=Math.floor(up%60);\n"
+"  $('hwUptime').textContent='运行 '+(d>0?d+'天 ':'')+hwPad2(hh)+':'+hwPad2(mm)+':'+hwPad2(ss);\n"
+" } else $('hwUptime').textContent='运行 --';\n"
+" $('hwKernel').textContent=hw.kernel?('内核 '+hw.kernel+(hw.machine?' · '+hw.machine:'')):'内核 --';\n"
+"}\n"
 "function refreshInfo(){\n"
-" fetch('/api/info',{cache:'no-store'}).then(function(r){ if(!r.ok) throw new Error('http '+r.status); return r.json(); }).then(function(j){ if(j && j.ok!==false) renderInfo(j); }).catch(function(){});\n"
+" fetch('/api/info',{cache:'no-store'}).then(function(r){ if(!r.ok) throw new Error('http '+r.status); return r.json(); }).then(function(j){ if(j && j.ok!==false){ renderInfo(j); renderHardware(j.hardware); } }).catch(function(){});\n"
 "}\n"
 "\n"
 "/* ---------- password modal ---------- */\n"
@@ -1405,8 +1877,13 @@ static void handle_root(void)
             send_all(fd, h, (size_t)hn, 3000); send_all(fd, body, (size_t)n, 3000);
             close(fd);
         } else if (strcmp(path, "/api/info") == 0) {
-            char js[4096];
+            char js[8192];
             build_info_json(fd, js, sizeof(js));
+            send_json(fd, 200, "OK", js);
+            close(fd);
+        } else if (strcmp(path, "/api/hardware") == 0) {
+            char js[4096];
+            build_hardware_json(js, sizeof(js));
             send_json(fd, 200, "OK", js);
             close(fd);
         } else if (strcmp(path, "/api/ssh-password") == 0) {

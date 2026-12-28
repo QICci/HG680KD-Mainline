@@ -36,6 +36,12 @@
 };
 
 &{/soc} {
+	tsensor: thermal-sensor@f8a23028 {
+		compatible = "hisilicon,hi3798mv320-tsensor";
+		reg = <0x0 0xf8a23028 0x0 0x1c>;
+		#thermal-sensor-cells = <0>;
+	};
+
 	video-decoder@f8c30000 {
 		compatible = "hisilicon,hi3798mv320-vdec";
 		reg = <0x0 0xf8c30000 0x0 0x1000>,
@@ -59,5 +65,20 @@
 		reg-names = "aiao";
 		interrupts = <GIC_SPI 84 IRQ_TYPE_LEVEL_HIGH>;
 		hisilicon,crg = <&crg>;
+	};
+};
+
+/*
+ * Expose the on-die TSENSOR through /sys/class/thermal for the monitoring
+ * page. Keep the zone monitoring-only here: the media target does not enable
+ * cpufreq/GPU thermal throttling and must not gain hidden trip policies.
+ */
+&{/} {
+	thermal-zones {
+		soc-thermal {
+			polling-delay = <200>;
+			polling-delay-passive = <200>;
+			thermal-sensors = <&tsensor>;
+		};
 	};
 };

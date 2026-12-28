@@ -249,6 +249,8 @@ fi
 if [[ $tbx2_media ]]; then
     board=hi3798mv320-tbx2-2-arm64-2g-media
     install -m644 "$inputs/$board.dts" "$linux/arch/arm64/boot/dts/hisilicon/"
+    apply_board_patch "$inputs/0008-PM-Hi3798MV320-TSENSOR-and-CPU-PWM.patch"
+    install -m644 "$inputs/hi3798mv320-thermal.c" "$linux/drivers/thermal/"
 fi
 if ! grep -Fq " $board.dtb" "$linux/arch/arm64/boot/dts/hisilicon/Makefile"; then
     printf 'dtb-y += %s.dtb\n' "$board" >> "$linux/arch/arm64/boot/dts/hisilicon/Makefile"
@@ -566,6 +568,11 @@ for key in ARM64 ARM_GIC_V3 ARM_PSCI_FW ARM_ARCH_TIMER SMP OF \
     SERIAL_AMBA_PL011_CONSOLE SERIAL_EARLYCON CMDLINE_FORCE $variant_key; do
     grep -qx "CONFIG_$key=y" "$out/.config" || { echo "Missing CONFIG_$key" >&2; exit 1; }
 done
+if [[ $tbx2_media ]]; then
+    for key in THERMAL THERMAL_OF HI3798MV320_THERMAL; do
+        grep -qx "CONFIG_$key=y" "$out/.config" || { echo "Missing CONFIG_$key for media TSENSOR" >&2; exit 1; }
+    done
+fi
 if [[ -z $usb_root ]]; then
     grep -qx "CONFIG_BLK_DEV_INITRD=y" "$out/.config" || { echo "Missing CONFIG_BLK_DEV_INITRD" >&2; exit 1; }
     "${kernel[@]}" -j"$jobs" Image "hisilicon/$board.dtb"
