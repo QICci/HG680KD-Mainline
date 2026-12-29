@@ -8,17 +8,24 @@
 | --- | --- | --- |
 | U-Boot 环境 | eMMC | `bootcmd`、`legacy_bootcmd` |
 | `recovery` 分区 | LBA 4096，40960 扇区（20 MiB） | `uImage`（shim + DTB + Image + initramfs），尾部 0 填充 |
-| `userdata` 起始处 | eMMC 字节偏移 `4049600512` | 可替换 ext4 rootfs，由公共 initramfs 通过 loop0 挂载 |
+| `userdata` 起始处 | eMMC 字节偏移 `4049600512` | 可替换 ext4 rootfs，由公共 initramfs 通过 loop0 挂载，并在启动/刷机后自动扩容到 loop0 末尾（当前约 10.2 GiB 可用） |
 
 启动顺序：
 
 1. U-Boot 读取 DTB 与 `uImage`，打印 `Autobooting in 2 seconds` 后执行 `bootm 0x1fdffc0`。
 2. 公共 initramfs 的 `/init`（`src/init-auto`）启动 `/bin/tbx2-screen-web -p 80 -f 10 -q 60`，因此实时监控、终端与会话服务不依赖 rootfs，`switch_root` 后继续监听 80 端口。
 3. 检测恢复按键/`misc` 的 `boot-recovery` 标志：命中则启动无界面恢复路径。
-4. 正常路径：`losetup -o 4049600512 /dev/loop0 /dev/mmcblk0` → `mount -t ext4 -o rw /dev/loop0 /newroot` → 挂载 proc/sys/dev → `switch_root /newroot /sbin/init`。
+4. 正常路径：`losetup -o 4049600512 /dev/loop0 /dev/mmcblk0` → `mount -t ext4 -o rw /dev/loop0 /newroot` → `/bin/resize_ext4 /newroot` 把 ext4 扩到 `/dev/loop0` 末尾 → 挂载 proc/sys/dev → `switch_root /newroot /sbin/init`。
 5. rootfs 不存在或挂载失败：`start_recovery fallback`，保持 HDMI 镜像在线，等待上传/修复 rootfs。
 
 `src/init-auto` 只使用 BusyBox 中确实存在的小程序（包括 `test`，不再依赖 `[`），避免旧版构建中 `[: applet not found` 的报错。
+
+`/bin/resize_ext4` 由 `src/resize_ext4.c` 构建并随 `auto_recovery` initramfs 一起打包。它通过已挂载 rootfs 的 fd 发 `EXT4_IOC_RESIZE_FS` ioctl，目标块数取 `/dev/loop0` 的 `BLKGETSIZE64 / 4096`，因此每次刷入新的 256 MiB rootfs 后首次启动会自动扩展到整段 eMMC 可用空间；该操作幂等，若失败只打印警告并继续启动。
+
+### 1.1 原厂遗留区域清理（2026-12-29）
+
+- 已清零 4 段原厂遗留/无主区域（共 3818 MiB，格式为 MiB 偏移+长度）：22+10、34+138、192+3526、3718+144。脚本 `tbx2_inspect/tools/cleanup_stock_run.py` 每段写零后逐段读回，SHA-256 与全零预期一致；记录见 `tbx2_inspect/checks/emmc-cleanup-20261229-203906.json`。
+- 保留：LBA 0 起 4096 扇区（U-Boot，SHA-256 `37b35fbf...`）、LBA 4096 起 40960 扇区（清理时的公共固件 recovery，SHA-256 `b72f8685...`；随后升级为自动扩容固件，当前为 `ad63b252...`，见第 7 节）、LBA 65536 起 4096 扇区（ATF，`72b2f15f...`）、LBA 352256 起 40960 扇区（misc，`cd52d81e...`）、LBA 7909376 至末尾（可替换 ext4 rootfs）。清理后保留区哈希与 rootfs superblock 均未改变。
 
 ## 2. 公共固件中的 recovery-web
 
@@ -66,7 +73,7 @@ bootcmd=run fephy_init; mmc read 0 0x8020000 0x10000 0x1000; mmc read 0 0x1fdffc
 legacy_bootcmd=run fephy_init; mmc read 0 0x8020000 0x10000 0x1000; mmc read 0 0x1fdffc0 0x1C00000 0x9000; bootm 0x1fdffc0
 ```
 
-回退步骤：串口在 U-Boot 自动启动前按 `Ctrl+C` 进入 `fastboot#`，执行 `run legacy_bootcmd` 启动旧 `boot` 分区内核；或在 Linux 中 `fw_setenv`（环境中 `saveenv` 已验证可用）。切换后冷启动日志应出现 `Net: gmac0`、`Autobooting in 2 seconds`、`Data Size: 15081480 Bytes`、`HG680KD AARCH64 PUBLIC FIRMWARE`、`Replaceable rootfs mounted; switching root`。
+回退步骤：串口在 U-Boot 自动启动前按 `Ctrl+C` 进入 `fastboot#`，执行 `run legacy_bootcmd` 启动旧 `boot` 分区内核；或在 Linux 中 `fw_setenv`（环境中 `saveenv` 已验证可用）。切换后冷启动日志应出现 `Net: gmac0`、`Autobooting in 2 seconds`、`Data Size: 15081480 Bytes`、`HG680KD AARCH64 PUBLIC FIRMWARE`、`Replaceable rootfs mounted; expanding to loop device end`、`resize ioctl OK`、`Replaceable rootfs ready; switching root`。
 
 ## 6. 网络与地址
 
@@ -87,3 +94,4 @@ legacy_bootcmd=run fephy_init; mmc read 0 0x8020000 0x10000 0x1000; mmc read 0 0
 - 2026-12-29 实时监控页硬件状态与 TSENSOR 实机验收（提交 `90b9468`）：`tbx2-2g-media` 内核增加 `CONFIG_THERMAL`/`CONFIG_THERMAL_OF`/`CONFIG_HI3798MV320_THERMAL`，media 分支应用 `0008-PM-Hi3798MV320-TSENSOR-and-CPU-PWM.patch`、安装 `hi3798mv320-thermal.c`，DTS 增加 `tsensor@f8a23028` 与仅监测的 `soc-thermal` 热区（无 trips/冷却策略，不改变 media 的 CPU/GPU 调频策略）；构建脚本在 media 配置校验中强制要求三个 thermal 配置为 `y`。CI run `52382539097` 成功：`uImage` 15,411,272 字节 SHA-256 `abf2dfee42ce3f9adf2077697f92e655563f361332b9711f0665829938511580`，`recovery-public.img` 20,971,520 字节 SHA-256 `2771970dcc7ff26a5730ece41ade6cf75111ddc0279079d3eb38268dc69d75aa`，写入 recovery 分区后回读哈希一致（刷前恢复分区备份见 `tbx2_inspect/backups/20261229-before-hardware/recovery-before-terminal.img`，SHA-256 `de45bddc89ef2344ec9a76dbf8fdd4b4517c76e53307142f438f0bc35c3ab736`）。重启后 `uname -r` 为 `7.3.6-hg680kd-arm64-aiao`、Alpine `3.25.1`；`tbx2_inspect/preview/verify_hardware.py --port 80` 16/16 通过（`tbx2_inspect/checks/hardware-port80-media.json`）：`/api/hardware` 返回 `temp_c=50.0`、`temp_source=soc-thermal`，SSH 读取 `/sys/class/thermal/thermal_zone0/type=soc-thermal`、`temp=50000` mC 与 API 一致；CPU 型号 `HiSilicon Hi3798MV320 · 4× ARM Cortex-A55`、四核占用、内存/rootfs/eMMC 数据均来自实际 proc/sysfs/statfs；`live_check.py --port 80` 16/16 通过（`tbx2_inspect/checks/live-check-port80-hardware.json`），实时流/回放、终端、SSH 密码修改与恢复均无回归。浏览器实机页面确认硬件状态卡显示 CPU/内存/存储/温度四卡，温度显示 `50.0 °C` 与“来源 soc-thermal · 未校准”。
 - 2026-12-29 监控页顶栏电源操作实机验收（提交 `288010c`）：`tbx2-2g-media` CI run `52507937159` 成功，`uImage` 15,476,808 字节 SHA-256 `635b34eafa6cca5dbee757acc44ecb671c96c49f7c2ba7cb14abdaabe36b8439`；`pack_recovery.py` 生成 20,971,520 字节 `recovery-public.img` SHA-256 `fd7f6e98decb4c372baa956abd97e6461e7189f4a48d93f560a2359cc74c101d`，刷写前备份及原 recovery 哈希见 `tbx2_inspect/backups/power-ui-20261229-191129/`（原哈希 `2771970d...`），写入回读一致。重启后 `verify_power_ui.py --port 80` 20/20 通过（`tbx2_inspect/checks/power-ui-port80-media.json`）：页面 331,327 字节包含 `#poweroffBtn` `#rebootBtn` `#recoveryBtn` 与确认逻辑，`GET /api/power` 为 405，空/非法/转义 action 为 400 且无副作用，`/api/info` 返回真实双 IPv4，`/api/hardware` 200。Chrome 渲染检查（`tbx2_inspect/checks/power-ui-desktop.png`、`power-ui-mobile.png`）显示三按钮位于顶栏右侧且窄屏换行不溢出；三个确认弹窗的标题、说明、按钮样式及取消/Esc 均正常。链路实测：点击“重启”→弹窗“确认重启”→toast“设备正在重启”，约 6 s 后恢复，SSH uptime 从 6 分钟重置（`power-ui-after-reboot.json` 再次 20/20）；点击“重启到恢复模式”→弹窗“确认重启到恢复模式”→toast“已写入恢复标记，设备正在重启进入恢复模式”，随后 recovery `/api/status` 返回 `mode=recovery, rootfs_only=1, web_port=80`（`tbx2_inspect/checks/recovery-ui-after-power-button.png`），恢复界面正常；在恢复页点击“重启设备”并确认后回到正常 Alpine，`misc` 首扇区已清空、recovery 分区哈希仍为 `fd7f6e98...`，`verify_power_ui.py --port 80` 最终 20/20（`power-ui-final.json`）。“关机”完成确认弹窗及接口校验，实际关机未执行以避免失去远程入口。
 - 2026-12-29 DHCP 主地址与固定直连地址实机验收（提交 `4d32fd1`）：`tbx2-2g-media` CI run `52514339206` 构建成功，`uImage` 15,476,808 字节 SHA-256 `8332c3924dd2948e35faa651a65850df60397a90290b237407d283ce0f96e32f`，`recovery-public-dhcp.img` 20,971,520 字节 SHA-256 `b72f86859967309dea47f0f7df209fd4253c93dfdd015fe8a1bbf15499b36c22`，刷写前备份见 `tbx2_inspect/backups/dhcp-20261229-1950/`，写入回读一致。恢复模式验证：initramfs 的 `udhcpc` 经 Host `dhcp_test_server.py` 取得 `169.254.102.84/16` 后，`/api/status` 返回 `ip=169.254.102.84, ip_direct=169.254.102.83`，`.84` 与 `.83` 均可打开恢复页，页面显示当前地址 `.84` 及固定直连 `.83`（`tbx2_inspect/checks/recovery-dhcp-ui.png`）。经恢复页上传新构建的 Alpine rootfs `alpine-tbx2-rootfs.img` 268,435,456 字节 SHA-256 `d5d3912e326ba65606e3c2e13a8d4e3d2457f353dd63e1bb309234c5726ecede`（CI run `52514344629`）并重启；正常系统租约测试中 `/api/info` 的 `ip/ips` 切换为 `.84`（`tbx2_inspect/checks/net-dhcp.json`、`net-dhcp-ui.png`，`verify_power_ui.py --host 169.254.102.84` 20/20）。DHCP server 停止后设备自动回退：`/api/info` 返回 `ips=[169.254.102.83,192.168.1.222]`、`ssh_password=likka8888`、`ssh_ready=true`；`verify_power_ui.py --host 169.254.102.83 --out checks/power-ui-final-fallback.json` 20/20。再次进入恢复模式由 `.84` 打开恢复页后重启，正常 Alpine 回到固定直连/回退地址。
+- 2026-12-29 自动扩容到 eMMC 剩余空间实机验收（提交 `254a610`）：`tbx2-2g-media` CI run `52523457466` 构建成功，`uImage` 15,607,880 字节 SHA-256 `80843b8a5eaf6fe5fe753a4d511033596e11ac06f2854b554f50e4c7a3a7223b`，`recovery-public-expand.img` 20,971,520 字节 SHA-256 `ad63b25201acd95e7c293dd67a68e749777b053a8e6bda40d195aaad183efa7f`，刷写前备份见 `tbx2_inspect/backups/expand-20261229-2045/`（旧 recovery SHA-256 `b72f8685...`），写入回读一致。新 initramfs 含 `/bin/resize_ext4`；在旧 rootfs 上重启后 dmesg 报 `resizing filesystem from 2861568 to 2861568 blocks`（幂等）并正常进入系统。通过监控页“重启到恢复模式”进入恢复模式后，恢复页由固定直连地址 `169.254.102.83:80` 直接可访问（`/api/status` 返回 `mode=recovery, rootfs_only=1`），上传干净 256 MiB Alpine rootfs（SHA-256 `d5d3912e...`）并重启；首次启动 dmesg 报 `resizing filesystem from 65536 to 2861568 blocks` → `resized filesystem to 2861568 blocks`，`df -B1 /` 为 10,963,935,232 字节（10.2 GiB），`/api/info` 的 `rootfs_total_bytes` 同步为 10,963,935,232，`rootfs_used_bytes` 约 9.1 MB。随后 `tbx2_inspect/preview/live_check.py --port 80 --expected-recovery-sha256 ad63b252...` 17/17 通过（`tbx2_inspect/checks/live-check-autoexpand.json`）：监控页面（xterm 终端）、`/api/info` 硬件/SSH 信息、实时/回放 MJPEG 流、快照、终端并发/重连、SSH 密码修改与恢复、恢复分区哈希均正常。每次刷入新 rootfs 后，首次启动会把 ext4 自动扩展到整个 loop0 可用空间。
