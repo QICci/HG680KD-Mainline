@@ -55,7 +55,7 @@ python tools/flash_public.py --host root@<device-ip> --image recovery-public.img
 
 ## 5. U-Boot 启动项第一次切换与回退
 
-切换前先通过串口在 U-Boot `fastboot#` 用 `saveenv` 持久化。原厂/旧环境保存在环境里的是：
+切换前先通过串口在 U-Boot `fastboot#` 用 `saveenv` 持久化。原厂/旧环境保存在环境里的是（历史值，当时旧内核位于 LBA `0x1C00000`）：
 
 ```
 bootcmd=run fephy_init; mmc read 0 0x8020000 0x10000 0x1000; mmc read 0 0x1fdffc0 0x1C00000 0x9000; bootm 0x1fdffc0
@@ -67,13 +67,19 @@ bootcmd=run fephy_init; mmc read 0 0x8020000 0x10000 0x1000; mmc read 0 0x1fdffc
 bootcmd=run fephy_init; mmc read 0 0x8020000 0x10000 0x1000; mmc read 0 0x1fdffc0 0x1000 0x9000; bootm 0x1fdffc0
 ```
 
-同时保留旧启动项作为回退：
+同时保留旧启动项作为回退（迁移前的历史值）：
 
 ```
 legacy_bootcmd=run fephy_init; mmc read 0 0x8020000 0x10000 0x1000; mmc read 0 0x1fdffc0 0x1C00000 0x9000; bootm 0x1fdffc0
 ```
 
-回退步骤：串口在 U-Boot 自动启动前按 `Ctrl+C` 进入 `fastboot#`，执行 `run legacy_bootcmd` 启动旧 `boot` 分区内核；或在 Linux 中 `fw_setenv`（环境中 `saveenv` 已验证可用）。切换后冷启动日志应出现 `Net: gmac0`、`Autobooting in 2 seconds`、`Data Size: 15081480 Bytes`、`HG680KD AARCH64 PUBLIC FIRMWARE`、`Replaceable rootfs mounted; expanding to loop device end`、`resize ioctl OK`、`Replaceable rootfs ready; switching root`。
+> 2026-12-29 更新：rootfs 首次启动自动扩容到整个 loop0 后会占用原 `LBA 0x1C00000` 旧内核槽。旧内核镜像（18 MiB，SHA-256 `cb965f3d1d1a28f6a9deb1f7492cd63e151cf5524450b199a2b2aaf8b5c8f37b`）已备份并迁移到 misc 之后的空闲区 `LBA 0x60000`（字节偏移 `201326592`），A/B 两份 U-Boot 环境同步更新为：
+> ```
+> legacy_bootcmd=run fephy_init; mmc read 0 0x8020000 0x10000 0x1000; mmc read 0 0x1fdffc0 0x60000 0x9000; bootm 0x1fdffc0
+> ```
+> `bootcmd` 保持公共固件命令不变；原 `0x1C00000` 槽已被扩容后的 rootfs 使用，不再作为回退来源。写入后对内核目标和 A/B 环境均做了回读校验，冷启动可正常从公共固件进入 Alpine。
+
+回退步骤：串口在 U-Boot 自动启动前按 `Ctrl+C` 进入 `fastboot#`，执行 `run legacy_bootcmd` 启动旧内核 `uImage`（当前位于 LBA `0x60000`）；或在 Linux 中 `fw_setenv`（环境中 `saveenv` 已验证可用）。切换后冷启动日志应出现 `Net: gmac0`、`Autobooting in 2 seconds`、`Data Size: 15081480 Bytes`、`HG680KD AARCH64 PUBLIC FIRMWARE`、`Replaceable rootfs mounted; expanding to loop device end`、`resize ioctl OK`、`Replaceable rootfs ready; switching root`。
 
 ## 6. 网络与地址
 

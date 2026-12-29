@@ -37,7 +37,7 @@
 #define LINUX_REBOOT_CMD_RESTART 0x01234567
 #endif
 
-#define LBA_KERNEL 29360128ULL
+#define LBA_KERNEL 393216ULL
 #define BLOCK_SZ 512ULL
 #define KERNEL_MAX_BYTES (36864ULL * BLOCK_SZ)
 #define LBA_ROOTFS 7909376ULL
@@ -61,7 +61,7 @@
     "rootfs 必须是 ext4 镜像（校验 ext4 魔数）。只写正常启动的内核槽与 rootfs 槽，" \
     "不修改恢复层所在分区；rootfs 上传中断后可直接重新上传。"
 #define KERNEL_NOTE \
-    "<li>正在运行的正常系统来自内核槽 LBA 0x1C00000；上传新内核后会先校验 CRC，" \
+    "<li>正在运行的正常系统来自旧内核回退槽 LBA 0x60000；上传新内核后会先校验 CRC，" \
     "再写入该槽并同步，重启后生效。</li>"
 #endif
 
@@ -328,7 +328,7 @@ static void handle_upload(int c, const char *req, const char *path) {
         if (write_at(LBA_KERNEL * BLOCK_SZ, buf, (size_t)clen) != 0) { free(buf); send_json(c, 500, "{\"ok\":false,\"message\":\"写入 eMMC 失败\"}"); return; }
         free(buf);
         char json[256];
-        snprintf(json, sizeof(json), "{\"ok\":true,\"target\":\"kernel\",\"bytes\":%llu,\"message\":\"内核 uImage 校验通过并写入内核槽 LBA 0x1C00000，重启后生效\"}", clen);
+        snprintf(json, sizeof(json), "{\"ok\":true,\"target\":\"kernel\",\"bytes\":%llu,\"message\":\"内核 uImage 校验通过并写入内核槽 LBA 0x60000，重启后生效\"}", clen);
         send_json(c, 200, json);
         return;
     }
