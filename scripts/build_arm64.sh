@@ -434,6 +434,12 @@ if [[ $auto_recovery ]]; then
     "$sysroot/bin/musl-gcc" -O2 -static -Wall -Wextra -pthread -I "$inputs" \
         -o "$out/tbx2-screen-web" "$inputs/tbx2-screen-web.c"
     printf 'file /bin/tbx2-screen-web %s/tbx2-screen-web 0755 0 0\n' "$out" >>"$list"
+    # Expand any freshly flashed rootfs to the end of loop0 before handing off.
+    # This uses ext4's online resize ioctl through the mounted root, not a
+    # writable open of /dev/loop0 (which this kernel rejects while mounted).
+    "$sysroot/bin/musl-gcc" -Os -static -Wall -Wextra \
+        -o "$out/resize_ext4" "$inputs/resize_ext4.c"
+    printf 'file /bin/resize_ext4 %s/resize_ext4 0755 0 0\n' "$out" >>"$list"
 fi
 if [[ $bt ]]; then
     "$sysroot/bin/musl-gcc" -O2 -static -Wall -Wextra \

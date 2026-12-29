@@ -160,7 +160,9 @@ cat /sys/devices/system/cpu/online
 echo "Checking replaceable rootfs at eMMC offset 4049600512"
 if losetup -o 4049600512 /dev/loop0 /dev/mmcblk0; then
     if mount -t ext4 -o rw /dev/loop0 /newroot; then
-        echo "Replaceable rootfs mounted; switching root"
+        echo "Replaceable rootfs mounted; expanding to loop device end"
+        /bin/resize_ext4 /newroot || echo "WARNING: rootfs expansion failed; continuing"
+        echo "Replaceable rootfs ready; switching root"
         mount -t proc proc /newroot/proc
         mount -t sysfs sysfs /newroot/sys
         mount -t devtmpfs devtmpfs /newroot/dev
