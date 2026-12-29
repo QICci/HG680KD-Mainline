@@ -16,7 +16,7 @@ mknod /dev/null c 1 3 2>/dev/null
 mknod /dev/loop0 b 7 0 2>/dev/null
 hostname -F /etc/hostname 2>/dev/null
 
-configure_recovery_network() {
+configure_gmac_phy() {
     # Same write sequence as U-Boot's saved fephy_init environment.
     devmem 0xf8a220cc 32 0
     devmem 0xf8a220d0 32 0x100010
@@ -24,10 +24,37 @@ configure_recovery_network() {
     devmem 0xf8a223bc 32 0x10
     devmem 0xf984300c 32 0x1f
     sleep 1
+}
+
+add_fallback_address() {
     ifconfig eth0 192.168.1.222 netmask 255.255.255.0 up
+    # Fixed direct-PC link address (APIPA 169.254.0.0/16), kept in every mode.
+    ifconfig eth0:0 169.254.102.83 netmask 255.255.0.0 up
+}
+
+configure_recovery_network() {
+    configure_gmac_phy
+    add_fallback_address
+    # Keep DHCP running in recovery (there is no switch_root here), so a cable
+    # plugged in after boot still gets the router-assigned primary address.
+    ( while :; do /bin/udhcpc -f -n -t 4 -T 2 -i eth0 -s /etc/udhcpc-tbx2.sh; sleep 5; done ) >/tmp/udhcpc.log 2>&1 &
     sleep 3
     echo "Network:"
     ifconfig eth0
+    echo "Direct link: http://169.254.102.83/"
+    echo "---"
+}
+
+configure_normal_network() {
+    configure_gmac_phy
+    add_fallback_address
+    # One-shot DHCP before the monitor page starts.  A lease becomes the primary
+    # address and stays configured across switch_root; on a direct/no-DHCP link
+    # the fallback 192.168.1.222/24 and 169.254.102.83/16 remain reachable.
+    /bin/udhcpc -f -n -q -t 3 -T 1 -i eth0 -s /etc/udhcpc-tbx2.sh >/tmp/udhcpc-boot.log 2>&1
+    echo "Network:"
+    ifconfig eth0
+    echo "Direct link: http://169.254.102.83/"
     echo "---"
 }
 
@@ -57,20 +84,20 @@ start_recovery() {
         echo "misc boot-recovery marker cleared."
     fi
     configure_recovery_network
-    echo "RECOVERY READY: TCP raw root shell 192.168.1.222:23 (no password)"
+    echo "RECOVERY READY: TCP raw root shell :23 (no password)"
     echo "  eMMC: public firmware web UI only writes rootfs slot LBA 0x78B000;"
     echo "        kernel slot, bootloader, env and recovery partition are untouched;"
     echo "        recovery partition LBA 4096 len 40960; misc LBA 352256."
     echo "  Do NOT write LBA 0 (stock bootloader)."
     echo "---"
     if test "$recovery_mode" = "fallback"; then
-        echo "HDMI mirror stays active on http://192.168.1.222/ (port 80)."
-        echo "RECOVERY UI: http://192.168.1.222:8080/ (rootfs upload only)"
+        echo "HDMI mirror stays active on port 80 (http://<device-IP>/ or http://169.254.102.83/)."
+        echo "RECOVERY UI: port 8080 on the same IP or http://169.254.102.83:8080/ (rootfs upload only)"
         # recovery-web is compiled with -DTBX2_ROOTFS_ONLY for this firmware.
         /bin/recovery-web -p 8080 >/dev/null 2>&1 &
     else
         echo "HDMI mirror disabled in headless recovery mode."
-        echo "RECOVERY UI: http://192.168.1.222/ (rootfs upload only)"
+        echo "RECOVERY UI: http://<device-IP>/ or http://169.254.102.83/ (rootfs upload only)"
         /bin/recovery-web >/dev/null 2>&1 &
     fi
     /bin/recovery-shell -p 23 &
@@ -121,11 +148,13 @@ fi
 
 echo "HG680KD AArch64 PUBLIC FIRMWARE"
 uname -a
+# Configure the MAC/PHY and DHCP before the persistent monitor server starts.
+configure_normal_network
 # Persistent HDMI framebuffer web mirror, started before mounting the replaceable
 # rootfs.  It survives handoff to any rootfs and keeps port 80 across
 # switch_root, so a missing or broken rootfs never takes the live picture down.
 /bin/tbx2-screen-web -p 80 -f 10 -q 60 >/dev/null 2>&1 &
-echo "HDMI WEB MIRROR: http://192.168.1.222/"
+echo "HDMI WEB MIRROR: http://<device-IP>/ or direct http://169.254.102.83/"
 printf 'Online CPUs: '
 cat /sys/devices/system/cpu/online
 echo "Checking replaceable rootfs at eMMC offset 4049600512"

@@ -390,7 +390,7 @@ fi
 applets=(cat cttyhack cut dd dmesg echo find free grep hexdump hostname ls mount printf
          readlink reboot setsid sha256sum sh sleep stat umount uname)
 if [[ $base_variant != core ]]; then
-    applets+=(ifconfig ping wget)
+    applets+=(ifconfig ping wget udhcpc route)
     if [[ $variant != tbx2-2g-hdmi* && $variant != tbx2-2g-media ]]; then
         "$sysroot/bin/musl-gcc" -O2 -static -Wall -Wextra \
             -o "$out/lima-test" "$inputs/lima-test.c"
@@ -413,6 +413,7 @@ if [[ $hdmi ]]; then
 fi
 if [[ $recovery ]]; then
     applets+=(telnetd devmem tftp sync)
+    printf 'file /etc/udhcpc-tbx2.sh %s/udhcpc-tbx2.sh 0755 0 0\n' "$inputs" >>"$list"
     "$sysroot/bin/musl-gcc" -O2 -static -Wall -Wextra \
         -o "$out/recovery-shell" "$inputs/recovery-tcp-shell.c"
     printf 'file /bin/recovery-shell %s/recovery-shell 0755 0 0\n' "$out" >>"$list"

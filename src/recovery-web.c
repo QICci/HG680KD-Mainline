@@ -94,7 +94,7 @@ static const char PAGE[] =
     "      <span class=\"link-pill link-wait\" id=\"link-pill\" title=\"每 700 ms 双向握手：发送客户端时间 t，校验设备回显 t 与服务端时间 s；连续 2 次失败判定离线\">\n        <span class=\"link-dot\"></span><span id=\"link-text\">正在握手…</span>\n      </span>\n      <span class=\"ping-meta\" id=\"rtt\">RTT -- ms · 时钟偏移 -- ms</span>\n    </div>\n  </div>\n</header>\n<main class=\"container\">\n"
     "  <section class=\"panel\">\n    <div class=\"panel-head\">\n      <h2>设备状态</h2>\n      <span class=\"hint\" id=\"last-updated\">等待握手…</span>\n    </div>\n    <div class=\"status-grid\">\n      <div class=\"stat\">\n        <div class=\"stat-label\">主机状态</div>\n        <div class=\"stat-value status-wait\" id=\"mode\">正在握手…</div>\n"
     "        <div class=\"stat-sub\" id=\"mode-note\">--</div>\n      </div>\n      <div class=\"stat\">\n        <div class=\"stat-label\">内核版本</div>\n        <div class=\"stat-value mono\" id=\"kernel\">加载中…</div>\n      </div>\n      <div class=\"stat\">\n        <div class=\"stat-label\">网络地址</div>\n        <div class=\"stat-value mono\" id=\"ip\">--</div>\n"
-    "        <div class=\"stat-sub\">HTTP :<span id=\"webportnum\">80</span> · Shell :23</div>\n      </div>\n      <div class=\"stat\">\n        <div class=\"stat-label\">运行时间</div>\n        <div class=\"stat-value\" id=\"uptime\">--</div>\n        <div class=\"stat-sub\" id=\"host\">--</div>\n      </div>\n      <div class=\"stat\">\n        <div class=\"stat-label\">可用内存</div>\n"
+    "        <div class=\"stat-sub\">HTTP :<span id=\"webportnum\">80</span> · Shell :23</div>\n        <div class=\"stat-sub\" id=\"ip-direct\">直连 169.254.102.83/16</div>\n      </div>\n      <div class=\"stat\">\n        <div class=\"stat-label\">运行时间</div>\n        <div class=\"stat-value\" id=\"uptime\">--</div>\n        <div class=\"stat-sub\" id=\"host\">--</div>\n      </div>\n      <div class=\"stat\">\n        <div class=\"stat-label\">可用内存</div>\n"
     "        <div class=\"stat-value\" id=\"mem\">--</div>\n        <div class=\"stat-sub\" id=\"memfree\">--</div>\n      </div>\n      <div class=\"stat\">\n        <div class=\"stat-label\">eMMC</div>\n        <div class=\"stat-value\" id=\"emmc\">--</div>\n        <div class=\"stat-sub\" id=\"emmcro\">--</div>\n      </div>\n    </div>\n  </section>\n  <section class=\"panel\">\n"
     "    <div class=\"panel-head\">\n      <h2>固件写入</h2>\n      <span class=\"hint\">目标：eMMC</span>\n    </div>\n    <div class=\"form-body\">\n      <div class=\"form-row\">\n        <label class=\"form-label\" for=\"target\">写入目标</label>\n        <select id=\"target\" class=\"control\"><option value=\"rootfs\">可替换系统 rootfs（ext4，最大 9 GiB）</option></select>\n      </div>\n"
     "      <div class=\"form-row\">\n        <div class=\"form-label\">镜像文件</div>\n        <div class=\"file-row\">\n          <input type=\"file\" id=\"file\" onchange=\"pick()\" hidden>\n          <button type=\"button\" class=\"btn\" id=\"btn-pick\" onclick=\"document.getElementById('file').click()\">选择文件</button>\n"
@@ -102,7 +102,7 @@ static const char PAGE[] =
     "        <div class=\"progress-meta\" id=\"upinfo\">等待选择镜像</div>\n      </div>\n      <div class=\"notice\" id=\"upmsg\" role=\"status\"></div>\n      <div class=\"btn-row\">\n        <button type=\"button\" class=\"btn btn-primary\" id=\"btnup\" onclick=\"upload()\">上传并写入 eMMC</button>\n        <button type=\"button\" class=\"btn\" onclick=\"reboot()\">重启设备</button>\n"
     "      </div>\n      <div class=\"notice notice-warn\">公共固件模式仅允许写入可替换系统 rootfs 槽（LBA 0x78B000，最大 9 GiB）。不会写入 bootloader、U-Boot 环境、recovery 分区或内核槽；写入前会校验 ext4 魔数。</div>\n    </div>\n  </section>\n  <section class=\"panel\">\n    <div class=\"panel-head\">\n      <h2>操作与说明</h2>\n    </div>\n    <div class=\"form-body\">\n      <div class=\"btn-row\">\n"
     "        <button type=\"button\" class=\"btn\" onclick=\"load(true)\">刷新状态</button>\n        <button type=\"button\" class=\"btn\" onclick=\"openShell()\">命令行接入</button>\n      </div>\n      <div class=\"notice\" id=\"msg\" role=\"status\"></div>\n      <ul class=\"notes\">\n"
-    "        <li>网页提供固件写入、状态查看与重启；完整 root shell 位于 <code>192.168.1.222:23</code>（Telnet / 原始 TCP），root 无需密码。</li>\n        <li>每 <code>700 ms</code> 发起一次双向心跳握手：请求携带客户端时间 <code>t</code>，设备回显 <code>t</code> 并返回服务端时间 <code>s</code>；单次超时 <code>1200 ms</code>，连续 2 次失败判定离线，恢复后自动重连。</li>\n"
+    "        <li>网页提供固件写入、状态查看与重启；完整 root shell 位于设备当前 IP 的 <code>23</code> 端口（Telnet / 原始 TCP；直连 <code>169.254.102.83:23</code>），root 无需密码。</li>\n        <li>网卡主地址由 DHCP 自动获取，正常/恢复两种模式使用同一地址；直连任意电脑固定使用 <code>169.254.102.83/16</code>（PC 自动私有地址即可）。</li>\n        <li>每 <code>700 ms</code> 发起一次双向心跳握手：请求携带客户端时间 <code>t</code>，设备回显 <code>t</code> 并返回服务端时间 <code>s</code>；单次超时 <code>1200 ms</code>，连续 2 次失败判定离线，恢复后自动重连。</li>\n"
     "        <li>公共固件模式下网页只写入可替换系统 rootfs 槽；公共内核与恢复层位于独立 recovery 分区，保持不变。</li>\n        <li>恢复启动后会自动清除 <code>misc</code> 的 <code>boot-recovery</code> 标记；重启后返回正常系统。</li>\n        <li>原厂 bootloader 位于 LBA 0，恢复操作不会覆盖；本页只写入允许的槽位。</li>\n      </ul>\n    </div>\n  </section>\n</main>\n"
     "<footer class=\"footer\">TBX2-2 Recovery Console · Hi3798MV320 · Linux 7.3.6</footer>\n<div class=\"offline-modal\" id=\"offline-modal\" role=\"alertdialog\" aria-modal=\"true\" aria-labelledby=\"offline-title\" aria-hidden=\"true\">\n  <div class=\"offline-box\">\n    <div class=\"offline-tag\">LINK LOST</div>\n    <h2 id=\"offline-title\">失去链接</h2>\n"
     "    <p id=\"offline-text\">与设备的连接已断开，正在自动重连…</p>\n    <p class=\"offline-sub\">请检查网线 / 设备是否正在重启</p>\n    <div class=\"offline-meta\" id=\"offline-meta\">--</div>\n  </div>\n</div>\n<script>\nvar fileInput = document.getElementById('file');\nvar uploadButton = document.getElementById('btnup');\nvar pickButton = document.getElementById('btn-pick');\n"
@@ -116,7 +116,7 @@ static const char PAGE[] =
     "      ? (statusData.rootfs_only ? '公共固件模式 · 仅写入 rootfs' : '独立恢复模式 · kernel + rootfs')\n      : '等待状态数据…';\n    modal.classList.remove('show');\n    modal.setAttribute('aria-hidden', 'true');\n    if (!wasOnline) {\n      load(false);\n      if (hadOffline) {\n        hadOffline = false;\n        setNotice(pageMsg, '链路已恢复，正在重新获取设备状态。', 'ok');\n      }\n    }\n"
     "  } else {\n    hadOffline = true;\n    linkPill.className = 'link-pill link-bad';\n    linkText.textContent = '失去链接';\n    modeEl.textContent = '恢复环境离线';\n    modeEl.className = 'stat-value status-bad';\n    modeNote.textContent = '连续握手失败 · 正在自动重连';\n    clearLiveFields();\n    updateOfflineMeta();\n    modal.classList.add('show');\n"
     "    modal.setAttribute('aria-hidden', 'false');\n  }\n}\nfunction load(manual){\n  document.getElementById('webportnum').textContent = location.port || '80';\n  fetch('/api/status', {cache:'no-store'}).then(function(r){\n    if (!r.ok) throw new Error('HTTP ' + r.status);\n    return r.json();\n  }).then(function(d){\n"
-    "    if (d.mode !== 'recovery') throw new Error('设备已离开恢复模式');\n    if (modal.classList.contains('show')) return;\n    statusData = d;\n    document.getElementById('ip').textContent = d.ip || '192.168.1.222';\n    document.getElementById('kernel').textContent = d.kernel || '--';\n    document.getElementById('uptime').textContent = secs(d.uptime || 0);\n"
+    "    if (d.mode !== 'recovery') throw new Error('设备已离开恢复模式');\n    if (modal.classList.contains('show')) return;\n    statusData = d;\n    document.getElementById('ip').textContent = d.ip || location.hostname || '--';\n    document.getElementById('ip-direct').textContent = '直连 ' + (d.ip_direct || '169.254.102.83') + '/16';\n    document.getElementById('kernel').textContent = d.kernel || '--';\n    document.getElementById('uptime').textContent = secs(d.uptime || 0);\n"
     "    document.getElementById('host').textContent = 'hostname: ' + (d.hostname || '--');\n    document.getElementById('mem').textContent = Math.round(d.mem_avail_kb / 1024) + ' MiB';\n    document.getElementById('memfree').textContent = '总量 ' + Math.round(d.mem_total_kb / 1024) + ' MiB';\n"
     "    document.getElementById('emmc').textContent = (d.emmc_size_bytes / 1073741824).toFixed(2) + ' GiB';\n    document.getElementById('emmcro').textContent = '只读: ' + (d.emmc_ro ? '是' : '否') + ' · 根文件系统: initramfs (recovery)';\n    if (linkOnline) {\n      modeEl.textContent = '恢复环境在线';\n      modeEl.className = 'stat-value status-ok';\n"
     "      modeNote.textContent = d.rootfs_only ? '公共固件模式 · 仅写入 rootfs' : '独立恢复模式 · kernel + rootfs';\n      lastUpdated.textContent = '最后刷新 ' + fmtClock(Date.now());\n    }\n    if (manual) setNotice(pageMsg, '状态已刷新。', 'info');\n  }).catch(function(e){\n    if (manual) setNotice(pageMsg, '状态接口暂时不可达：' + e.message, 'error');\n  });\n}\nfunction pingLoop(){\n"
@@ -432,6 +432,15 @@ static void handle_ping(int c, const char *path) {
     send_resp(c, 200, "application/json", json, (size_t)n);
 }
 
+static void local_ip_for_client(int fd, char *out, size_t cap)
+{
+    struct sockaddr_in sa;
+    socklen_t sl = sizeof(sa);
+    out[0] = '\0';
+    if (getsockname(fd, (struct sockaddr *)&sa, &sl) == 0 && sa.sin_family == AF_INET)
+        inet_ntop(AF_INET, &sa.sin_addr, out, cap);
+}
+
 static void handle_client(int c) {
     char req[8192];
     if (read_headers(c, req, sizeof(req)) < 0) return;
@@ -458,13 +467,17 @@ static void handle_client(int c) {
         long ro = read_long("/sys/block/mmcblk0/ro", -1);
         long mt = meminfo_kb("MemTotal");
         long ma = meminfo_kb("MemAvailable");
+        char ip[INET_ADDRSTRLEN] = "";
+        local_ip_for_client(c, ip, sizeof(ip));
+        if (ip[0] == '\0' || strcmp(ip, "0.0.0.0") == 0)
+            snprintf(ip, sizeof(ip), "192.168.1.222");
         char json[1536];
         int j = snprintf(json, sizeof(json),
-            "{\"mode\":\"recovery\",\"hostname\":\"%s\",\"kernel\":\"%s\",\"ip\":\"192.168.1.222\","
+            "{\"mode\":\"recovery\",\"hostname\":\"%s\",\"kernel\":\"%s\",\"ip\":\"%s\",\"ip_direct\":\"169.254.102.83\","
             "\"uptime\":%ld,\"mem_total_kb\":%ld,\"mem_avail_kb\":%ld,"
             "\"emmc_size_bytes\":%lld,\"emmc_ro\":%ld,\"shell_port\":23,"
             "\"rootfs_only\":%d,\"web_port\":%d}",
-            host, kern, uptime_seconds(), mt, ma, (long long)sectors * 512LL, ro,
+            host, kern, ip, uptime_seconds(), mt, ma, (long long)sectors * 512LL, ro,
 #ifdef TBX2_ROOTFS_ONLY
             1,
 #else

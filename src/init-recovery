@@ -36,8 +36,10 @@ devmem 0xf8a223bc 32 0x10
 devmem 0xf984300c 32 0x1f
 sleep 1
 
-# Static address on the same /24 as the maintenance PC (192.168.1.2).
+# Static maintenance fallback + fixed direct-PC link; DHCP then sets the primary.
 ifconfig eth0 192.168.1.222 netmask 255.255.255.0 up
+ifconfig eth0:0 169.254.102.83 netmask 255.255.0.0 up
+( while :; do /bin/udhcpc -f -n -t 4 -T 2 -i eth0 -s /etc/udhcpc-tbx2.sh; sleep 5; done ) >/tmp/udhcpc.log 2>&1 &
 sleep 3
 
 echo "USB root hubs:"
@@ -45,7 +47,8 @@ ls /sys/bus/usb/devices 2>/dev/null
 echo "Network:"
 ifconfig eth0
 echo "---"
-echo "RECOVERY READY: TCP raw shell 192.168.1.222:23 (root, no password)"
+echo "RECOVERY READY: HTTP http://<device-IP>/ or direct http://169.254.102.83/ (port 80)"
+echo "  TCP raw shell :23 (root, no password)"
 echo "  Use BusyBox tftp/wget for file transfer; reboot -f to return to Debian."
 echo "  eMMC: kernel slot LBA 0x1C00000 len 0x9000; rootfs LBA 0x78B000;"
 echo "        recovery partition LBA 4096 len 40960; misc LBA 352256 len 40960."
