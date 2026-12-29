@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/reboot.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -41,6 +42,10 @@
 #define HTTP_BUF_CAP 16384
 #define ALPINE_ROOT "/proc/1/root"
 #define SSH_PASS_FILE ALPINE_ROOT "/etc/tbx2-web-auth"
+#define MISC_LBA 352256u
+#define MISC_SECTOR_SIZE 512u
+
+static void send_json(int fd, int code, const char *reason, const char *json);
 
 struct jpeg_buf { unsigned char *p; size_t len, cap; };
 struct ring_frame { unsigned char *p; size_t len; unsigned long seq; };
@@ -997,6 +1002,145 @@ static int extract_new_password(const char *body, size_t blen, char *out, size_t
     return 1;
 }
 
+static int extract_power_action(const char *body, size_t blen, char *out, size_t cap)
+{
+    if (!body || blen == 0 || cap == 0) return 0;
+    const char *end = body + blen;
+    const char *key = strstr(body, "\"action\"");
+    if (!key || key >= end) return 0;
+    const char *p = key + strlen("\"action\"");
+    while (p < end && isspace((unsigned char)*p)) p++;
+    if (p >= end || *p != ':') return 0;
+    p++;
+    while (p < end && isspace((unsigned char)*p)) p++;
+    if (p >= end || *p != '"') return 0;
+    p++;
+    size_t n = 0;
+    while (p < end && *p && *p != '"') {
+        if (*p == '\\' || (unsigned char)*p < 0x20) return 0;
+        if (n + 1 >= cap) return 0;
+        out[n++] = *p++;
+    }
+    if (p >= end || *p != '"') return 0;
+    out[n] = 0;
+    return 1;
+}
+
+/* Write (or clear) the first 512-byte sector of misc.  The marker format is
+   identical to usr/local/sbin/enter-recovery: one zeroed sector with the
+   ASCII text "boot-recovery" at offset 0.  The public firmware initramfs reads
+   this sector before mounting the Alpine rootfs. */
+static int write_misc_sector(const char *marker, char *err, size_t errcap)
+{
+    unsigned char sec[MISC_SECTOR_SIZE];
+    unsigned char chk[MISC_SECTOR_SIZE];
+    memset(sec, 0, sizeof(sec));
+    if (marker && *marker) {
+        size_t ml = strlen(marker);
+        if (ml > sizeof(sec)) ml = sizeof(sec);
+        memcpy(sec, marker, ml);
+    }
+    int fd = open("/dev/mmcblk0", O_RDWR | O_SYNC);
+    if (fd < 0) {
+        snprintf(err, errcap, "无法打开 /dev/mmcblk0: %s", strerror(errno));
+        return 0;
+    }
+    off_t off = (off_t)MISC_LBA * (off_t)MISC_SECTOR_SIZE;
+    ssize_t w = pwrite(fd, sec, sizeof(sec), off);
+    if (w != (ssize_t)sizeof(sec)) {
+        snprintf(err, errcap, "写入 misc 第一扇区失败: %s", strerror(errno));
+        close(fd);
+        return 0;
+    }
+    (void)fsync(fd);
+    ssize_t r = pread(fd, chk, sizeof(chk), off);
+    if (r != (ssize_t)sizeof(chk) || memcmp(chk, sec, sizeof(sec)) != 0) {
+        snprintf(err, errcap, "misc 第一扇区回读校验不一致");
+        close(fd);
+        return 0;
+    }
+    close(fd);
+    sync();
+    return 1;
+}
+
+/* Fork a short-lived child so the HTTP response can be flushed before the
+   device actually resets.  The child closes inherited sockets first. */
+static int spawn_power_action(int how, char *err, size_t errcap)
+{
+    pid_t pid = fork();
+    if (pid < 0) {
+        snprintf(err, errcap, "无法创建设备动作进程: %s", strerror(errno));
+        return 0;
+    }
+    if (pid == 0) {
+        close_inherited_fds();
+        usleep(450000);
+        sync();
+        if (reboot(how) != 0) {
+            if (how == RB_POWER_OFF)
+                execl(ALPINE_ROOT "/sbin/poweroff", "poweroff", (char *)NULL);
+            else
+                execl(ALPINE_ROOT "/sbin/reboot", "reboot", "reboot", (char *)NULL);
+            _exit(1);
+        }
+        _exit(0);
+    }
+    return 1;
+}
+
+static void handle_power_api(int fd, const char *method, const char *body, size_t body_len)
+{
+    if (strcmp(method, "POST") != 0) {
+        send_json(fd, 405, "Method Not Allowed", "{\"ok\":false,\"message\":\"POST only\"}\n");
+        return;
+    }
+    char action[24] = "";
+    char err[192] = "";
+    if (!extract_power_action(body, body_len, action, sizeof(action))) {
+        send_json(fd, 400, "Bad Request", "{\"ok\":false,\"message\":\"无效的请求内容，需要 action: poweroff、reboot 或 recovery\"}\n");
+        return;
+    }
+    int how = RB_AUTOBOOT;
+    const char *okmsg = "";
+    int recovery = 0;
+    if (strcmp(action, "poweroff") == 0) {
+        how = RB_POWER_OFF;
+        okmsg = "设备正在关机";
+    } else if (strcmp(action, "reboot") == 0) {
+        how = RB_AUTOBOOT;
+        okmsg = "设备正在重启";
+    } else if (strcmp(action, "recovery") == 0) {
+        how = RB_AUTOBOOT;
+        okmsg = "已写入恢复标记，设备正在重启进入恢复模式";
+        recovery = 1;
+    } else {
+        send_json(fd, 400, "Bad Request", "{\"ok\":false,\"message\":\"不支持的 action，仅允许 poweroff、reboot、recovery\"}\n");
+        return;
+    }
+    if (recovery && !write_misc_sector("boot-recovery", err, sizeof(err))) {
+        char js[384];
+        snprintf(js, sizeof(js), "{\"ok\":false,\"message\":\"写入 boot-recovery 标记失败：%s\"}\n", err);
+        send_json(fd, 500, "Internal Server Error", js);
+        return;
+    }
+    if (!spawn_power_action(how, err, sizeof(err))) {
+        if (recovery) {
+            char cerr[192] = "";
+            if (!write_misc_sector(NULL, cerr, sizeof(cerr))) {
+                fprintf(stderr, "power: failed to roll back misc marker: %s\n", cerr);
+            }
+        }
+        char js[384];
+        snprintf(js, sizeof(js), "{\"ok\":false,\"message\":\"%s\"}\n", err);
+        send_json(fd, 500, "Internal Server Error", js);
+        return;
+    }
+    char js[384];
+    snprintf(js, sizeof(js), "{\"ok\":true,\"action\":\"%s\",\"message\":\"%s\"}\n", action, okmsg);
+    send_json(fd, 200, "OK", js);
+}
+
 static int read_http_request(int fd, char *buf, size_t cap, char **body, size_t *body_len)
 {
     size_t total = 0;
@@ -1090,15 +1234,22 @@ static const char *page_html =
 "button.primary:hover{background:#2361aa}\n"
 "button.ghost{background:transparent;border-color:var(--line);color:#b9c7d6}\n"
 "button:disabled{opacity:.45;cursor:not-allowed}\n"
-".topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 18px;border-bottom:1px solid var(--line);background:#0e151d;flex:0 0 auto}\n"
-".brand{display:flex;align-items:baseline;gap:10px;min-width:0;flex-wrap:wrap}\n"
+".topbar{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:12px;padding:10px 18px;border-bottom:1px solid var(--line);background:#0e151d;flex:0 0 auto}\n"
+".brand{display:flex;align-items:baseline;gap:10px;min-width:0;flex-wrap:wrap;justify-self:start}\n"
 ".brand b{font-size:15px;letter-spacing:.3px}\n"
 ".brand .sub{font:12px var(--mono);color:var(--muted)}\n"
-".status{display:flex;align-items:center;gap:8px;font-size:12px;color:#b8c6d4;flex-wrap:wrap;justify-content:flex-end}\n"
+".status{display:flex;align-items:center;gap:8px;font-size:12px;color:#b8c6d4;flex-wrap:wrap;justify-content:center;justify-self:center;text-align:center}\n"
 ".dot{width:8px;height:8px;border-radius:50%;background:var(--amber);display:inline-block;flex:0 0 auto}\n"
 ".dot.ok{background:var(--green)}\n"
 ".dot.bad{background:var(--red)}\n"
-"#rtt{color:var(--muted);font:11px var(--mono)}\n"
+"#rtt{color:var(--muted);font:11px var(--mono);white-space:nowrap}\n"
+".topbar-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap;justify-self:end;min-width:0}\n"
+".topbar-actions button{padding:4px 9px;font-size:12px;line-height:1.4;white-space:nowrap;background:#131e2a;border-color:#2c3d50;color:#c6d3e0}\n"
+".topbar-actions button:hover{border-color:#587798;background:#1a2939;color:#eef4fa}\n"
+".topbar-actions button.danger{color:#e3bebf;border-color:#4a3238}\n"
+".topbar-actions button.danger:hover{border-color:#8d4d55;background:#2a1b1f;color:#f5d6d6}\n"
+".topbar-actions button.warn{color:#d9c49a;border-color:#473b28}\n"
+".topbar-actions button.warn:hover{border-color:#8a6d36;background:#241d13;color:#f1dcb0}\n"
 ".tabs{display:flex;gap:0;padding:0 18px;background:#0e151d;border-bottom:1px solid var(--line);flex:0 0 auto}\n"
 ".tab{border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;padding:9px 14px;color:var(--muted);font-size:13px}\n"
 ".tab:hover{color:var(--text);background:transparent;border-color:transparent}\n"
@@ -1162,20 +1313,32 @@ static const char *page_html =
 ".mbox{width:min(92vw,440px);background:#111a23;border:1px solid #3d4d60;border-radius:6px;padding:16px 18px;box-shadow:0 18px 50px rgba(0,0,0,.55)}\n"
 ".mbox h2{margin:0 0 8px;font-size:15px;font-weight:600;color:#eef4fa}\n"
 ".mbox p{margin:0 0 10px;font-size:12px;line-height:1.6;color:#aebdcc}\n"
+"#modalText{white-space:pre-line}\n"
+".mbox .err{font-size:11px;color:#ff8a8a;min-height:16px;line-height:1.4;margin:-4px 0 6px}\n"
 ".mbox .row{display:flex;gap:8px;justify-content:flex-end;margin-top:12px;flex-wrap:wrap}\n"
+".mbox .row button.primary.danger{background:#6d2a2f;border-color:#9b4a52;color:#fff}\n"
+".mbox .row button.primary.danger:hover{background:#7e3238}\n"
+".mbox .row button.primary.warn{background:#5d4720;border-color:#927235;color:#fff7e8}\n"
+".mbox .row button.primary.warn:hover{background:#6e5527}\n"
 ".field{display:flex;flex-direction:column;gap:5px;margin:10px 0 4px}\n"
 ".field label{font-size:11px;color:var(--muted);font-family:var(--mono);line-height:1.5}\n"
 ".field input{font:13px var(--mono);padding:7px 8px;border:1px solid #35485d;border-radius:3px;background:#0b1219;color:#eef4fa;outline:none;width:100%}\n"
 ".field input:focus{border-color:var(--accent)}\n"
 ".field .err{font-size:11px;color:#ff8a8a;min-height:16px;line-height:1.4}\n"
 ".offline .mbox{border-color:#8d4040}\n"
-"@media(max-width:640px){body{overflow:auto;min-height:100vh;height:auto}.topbar{padding:9px 12px}.tabs{padding:0 8px}.tab{padding:8px 11px}.info-grid{grid-template-columns:1fr}main{padding:8px 10px 10px;gap:6px;overflow:visible;flex:none;min-height:0}.panel{min-height:320px;height:62vh;flex:none}#livePanel{height:auto;min-height:0}#livePanel .screen-wrap{flex:none;aspect-ratio:16/9;min-height:0;max-height:none}#livePanel #screen{width:100%;height:100%}.hw-grid{grid-template-columns:1fr}.term-hint{display:none}.brand .sub{font-size:11px}.status{justify-content:flex-start}}\n"
+"@media(max-width:860px){.topbar{grid-template-columns:1fr;gap:8px}.brand{justify-self:start}.status{justify-self:center}.topbar-actions{justify-self:center;justify-content:center}}\n"
+"@media(max-width:640px){body{overflow:auto;min-height:100vh;height:auto}.topbar{padding:9px 12px}.tabs{padding:0 8px}.tab{padding:8px 11px}.info-grid{grid-template-columns:1fr}main{padding:8px 10px 10px;gap:6px;overflow:visible;flex:none;min-height:0}.panel{min-height:320px;height:62vh;flex:none}#livePanel{height:auto;min-height:0}#livePanel .screen-wrap{flex:none;aspect-ratio:16/9;min-height:0;max-height:none}#livePanel #screen{width:100%;height:100%}.hw-grid{grid-template-columns:1fr}.term-hint{display:none}.brand .sub{font-size:11px}.status{justify-content:center}}\n"
 "</style>\n"
 "</head>\n"
 "<body>\n"
 "<header class=\"topbar\">\n"
 " <div class=\"brand\"><b>TBX2-2 实时监控</b><span class=\"sub\" id=\"host\"></span></div>\n"
-" <div class=\"status\"><i class=\"dot\" id=\"dot\"></i><span id=\"linktext\">正在握手…</span><span id=\"rtt\">--</span></div>\n"
+" <div class=\"status\" id=\"linkStatus\"><i class=\"dot\" id=\"dot\"></i><span id=\"linktext\">正在握手…</span><span id=\"rtt\">--</span></div>\n"
+" <div class=\"topbar-actions\" role=\"group\" aria-label=\"设备电源操作\">\n"
+"  <button type=\"button\" class=\"danger\" id=\"poweroffBtn\" title=\"关机并断开设备电源\" disabled>关机</button>\n"
+"  <button type=\"button\" id=\"rebootBtn\" title=\"重启设备并返回当前系统\" disabled>重启</button>\n"
+"  <button type=\"button\" class=\"warn\" id=\"recoveryBtn\" title=\"写入 boot-recovery 标记并重启进入恢复模式\" disabled>重启到恢复模式</button>\n"
+" </div>\n"
 "</header>\n"
 "<nav class=\"tabs\" role=\"tablist\">\n"
 " <button type=\"button\" class=\"tab active\" id=\"tab-live\" role=\"tab\" aria-selected=\"true\">实时画面</button>\n"
@@ -1246,7 +1409,7 @@ static const char *page_html =
 "<div id=\"modal\">\n"
 " <div class=\"mbox\" id=\"modalBox\">\n"
 "  <div id=\"modalNormal\">\n"
-"   <h2 id=\"modalTitle\">提示</h2><p id=\"modalText\"></p><div class=\"row\" id=\"modalButtons\"></div>\n"
+"   <h2 id=\"modalTitle\">提示</h2><p id=\"modalText\"></p><div class=\"err\" id=\"modalErr\" role=\"alert\" hidden></div><div class=\"row\" id=\"modalButtons\"></div>\n"
 "  </div>\n"
 "  <div id=\"passForm\" hidden>\n"
 "   <h2>修改 SSH 密码</h2>\n"
@@ -1282,7 +1445,8 @@ static const char *page_html =
 "function $(id){ return document.getElementById(id); }\n"
 "var hostEl=$('host'), dot=$('dot'), linkText=$('linktext'), rttEl=$('rtt');\n"
 "var modal=$('modal'), modalBox=$('modalBox'), modalNormal=$('modalNormal'), passForm=$('passForm');\n"
-"var modalMode='';\n"
+"var modalMode='', confirmAction=null, confirmBusy=false;\n"
+"var powerButtons=['poweroffBtn','rebootBtn','recoveryBtn'];\n"
 "var liveMode=true, online=false, hadOffline=false, fail=0;\n"
 "var primaryIp='', info={ips:[],ssh_ready:false,ssh_password:''};\n"
 "var streamRetry=null, toastTimer=null;\n"
@@ -1319,11 +1483,43 @@ static const char *page_html =
 "}\n"
 "function showOffline(msg){\n"
 " modalMode='offline'; modalBox.className='mbox offline'; modalNormal.hidden=false; passForm.hidden=true;\n"
+" confirmAction=null; confirmBusy=false;\n"
+" var me=$('modalErr'); if(me){ me.hidden=true; me.textContent=''; }\n"
 " $('modalTitle').textContent='失去链接'; $('modalText').textContent=msg||'与设备的连接已断开，正在自动重连…';\n"
 " $('modalButtons').innerHTML=''; modal.className='show';\n"
 "}\n"
 "function hideOffline(){\n"
 " if(modalMode==='offline'){ modal.className=''; modalMode=''; modalNormal.hidden=false; }\n"
+"}\n"
+"function setPowerButtonsEnabled(ok){\n"
+" powerButtons.forEach(function(id){ var b=$(id); if(b) b.disabled=!ok; });\n"
+"}\n"
+"function closeConfirm(){\n"
+" if(modalMode==='confirm'){\n"
+"  modal.className=''; modalMode=''; confirmAction=null; confirmBusy=false;\n"
+"  modalNormal.hidden=false; passForm.hidden=true;\n"
+"  var me=$('modalErr'); if(me){ me.hidden=true; me.textContent=''; }\n"
+" }\n"
+"}\n"
+"function showConfirm(title,text,buttonLabel,buttonClass,action){\n"
+" modalMode='confirm'; confirmBusy=false; confirmAction=action; modalBox.className='mbox';\n"
+" modalNormal.hidden=false; passForm.hidden=true;\n"
+" $('modalTitle').textContent=title; $('modalText').textContent=text;\n"
+" var me=$('modalErr'); if(me){ me.hidden=true; me.textContent=''; }\n"
+" var row=$('modalButtons'); row.innerHTML='';\n"
+" var cancel=document.createElement('button'); cancel.type='button'; cancel.className='ghost'; cancel.id='confirmCancelBtn'; cancel.textContent='取消';\n"
+" var ok=document.createElement('button'); ok.type='button'; ok.className=buttonClass||'primary'; ok.id='confirmOkBtn'; ok.textContent=buttonLabel;\n"
+" cancel.onclick=closeConfirm; ok.onclick=function(){ runConfirm(ok); };\n"
+" row.appendChild(cancel); row.appendChild(ok);\n"
+" modal.className='show';\n"
+" setTimeout(function(){ try{cancel.focus();}catch(e){} },40);\n"
+"}\n"
+"function runConfirm(btn){\n"
+" if(modalMode!=='confirm' || !confirmAction || confirmBusy || !btn || btn.disabled) return;\n"
+" confirmBusy=true; btn.disabled=true;\n"
+" var c=$('confirmCancelBtn'); if(c) c.disabled=true;\n"
+" var me=$('modalErr'); if(me){ me.hidden=true; me.textContent=''; }\n"
+" Promise.resolve(confirmAction()).catch(function(){});\n"
 "}\n"
 "function setLink(ok,msg){\n"
 " dot.className='dot '+(ok?'ok':'bad'); linkText.textContent=ok?'链路正常':(msg||'失去链接');\n"
@@ -1493,6 +1689,33 @@ static const char *page_html =
 "$('copyIpBtn').onclick=function(){ copyText(primaryIp,'已复制设备 IP'); };\n"
 "$('copySshBtn').onclick=function(){ copyText(($('sshLogin').textContent||''),'已复制 SSH 登录信息'); };\n"
 "$('copyPassBtn').onclick=function(){ copyText(info.ssh_password||$('sshPass').textContent,'已复制 SSH 密码'); };\n"
+"\n"
+"/* ---------- power / reboot / recovery actions ---------- */\n"
+"var powerActions={\n"
+" poweroff:{title:'确认关机？', text:'设备将立即断电，正在运行的任务会中断。\\n关机后需要重新上电才能恢复。', button:'确认关机', cls:'primary danger', msg:'设备正在关机…'},\n"
+" reboot:{title:'确认重启？', text:'设备将立即重启并返回当前系统。\\n重启期间实时画面与终端会暂时断开，连接恢复后会自动重连。', button:'确认重启', cls:'primary', msg:'设备正在重启…'},\n"
+" recovery:{title:'确认重启到恢复模式？', text:'设备会先写入 boot-recovery 标记，再重启进入恢复模式。\\n恢复模式不启动实时画面和终端，本监控页会断开；\\n恢复界面地址为 http://192.168.1.222/（PC 需与该地址同网段）。', button:'确认进入恢复模式', cls:'primary warn', msg:'设备正在重启进入恢复模式…'}\n"
+"};\n"
+"function requestPower(action){\n"
+" var cfg=powerActions[action]; if(!cfg) return;\n"
+" showConfirm(cfg.title, cfg.text, cfg.button, cfg.cls, function(){\n"
+"  return fetch('/api/power',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:action})})\n"
+"  .then(function(r){ return r.json().catch(function(){ return {ok:false,message:'HTTP '+r.status}; }); })\n"
+"  .then(function(j){\n"
+"   if(!j || !j.ok) throw new Error((j && j.message)||'设备未接受该操作');\n"
+"   confirmBusy=false; closeConfirm(); toast((j && j.message)||cfg.msg);\n"
+"  }).catch(function(e){\n"
+"   confirmBusy=false;\n"
+"   var ok=$('confirmOkBtn'), c=$('confirmCancelBtn');\n"
+"   if(ok) ok.disabled=false; if(c) c.disabled=false;\n"
+"   var me=$('modalErr'); if(me){ me.textContent='操作未执行：'+((e && e.message)||'操作失败'); me.hidden=false; }\n"
+"  });\n"
+" });\n"
+"}\n"
+"$('poweroffBtn').onclick=function(){ requestPower('poweroff'); };\n"
+"$('rebootBtn').onclick=function(){ requestPower('reboot'); };\n"
+"$('recoveryBtn').onclick=function(){ requestPower('recovery'); };\n"
+"document.addEventListener('keydown',function(e){ if(e.key==='Escape' && modalMode==='confirm' && !confirmBusy) closeConfirm(); });\n"
 "\n"
 "/* ---------- xterm 1:1 interactive terminal ---------- */\n"
 "var term=null, fitAddon=null, termId=null, termClosed=true, termPolling=false, termGen=0;\n"
@@ -1693,7 +1916,7 @@ static const char *page_html =
 "  }\n"
 "  fail=0;\n"
 "  var wasOffline=!online;\n"
-"  online=true; hadOffline=false; setLink(true); hideOffline();\n"
+"  online=true; hadOffline=false; setLink(true); hideOffline(); setPowerButtonsEnabled(true);\n"
 "  if(wasOffline){\n"
 "   if(liveMode) startStream(); else openTerminal(true);\n"
 "   refreshInfo();\n"
@@ -1702,7 +1925,7 @@ static const char *page_html =
 " }).catch(function(){\n"
 "  done(); fail++; hadOffline=true;\n"
 "  if(fail>=2){\n"
-"   var wasOnline=online; online=false; setLink(false,'失去链接');\n"
+"   var wasOnline=online; online=false; setLink(false,'失去链接'); setPowerButtonsEnabled(false);\n"
 "   if(liveMode){ stopStream(); $('streamInfo').textContent='连接已断开'; }\n"
 "   setTermState(false,'设备离线');\n"
 "   if(wasOnline || modalMode!=='offline') showOffline('与设备的连接已断开，正在自动重连…');\n"
@@ -1912,6 +2135,9 @@ static void handle_root(void)
                 send_json(fd, 200, "OK", "{\"ok\":true,\"message\":\"SSH 密码已更新\"}\n");
             }
             memset(newpw, 0, sizeof(newpw));
+            close(fd);
+        } else if (strcmp(path, "/api/power") == 0) {
+            handle_power_api(fd, method, body, body_len);
             close(fd);
         } else if (strcmp(path, "/api/term/open") == 0) {
             if (strcmp(method, "POST") != 0) {
